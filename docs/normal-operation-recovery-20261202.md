@@ -164,7 +164,8 @@ Latest applied operational commit:
 https://github.com/tatsuuut/-g11-official-data-relay/commit/0efac7de7d39b58fd8b587186c05a5bf784ceb8c
 The workspace and pushed source matched before this report-only update.
 Site version547 is published and Dec2 black display verified in production.
-All four incident dates29/30Nov and1/2Dec returned excluded=false-eligible,
+All four incident dates (Nov29/30 and Dec1/2) returned NO_CANONICAL_MORNING,
+normal_operation_eligible=false,
 canonical_records_mutated=false; Nov28 returned canonical confirmed.
 Both actual source contract gates46838941995 and46839599661 passed. Runtime
 safe validation46838942007 and watchdog46839599762 succeeded in their stated scopes.
@@ -178,3 +179,18 @@ Overall PARTIAL. No new official input, three-engine timely formal LOCK or
 settled NIGHT/learning is claimed. Those require a genuine canonical morning
 and actual subsequent race/day evidence. Do not regenerate excluded dates.
 Resume from this snapshot rather than repeating prior logs or isolated tests.
+
+## Independent start for normal operation from December 3 JST
+
+The daily 02:17 JST backup checks the date-specific production feed and existing
+runs. When normal operation is missing, it sends one dated request through
+`ops/morning-wake.txt` on main. The public workflow checks the exact request
+and current clock, shares the native watchdog's concurrency group and twice
+checks feed absence and run status before requesting the existing MORNING on
+main. Its manual dispatch uses the normal authority, LOCK and publication gates.
+During setup, Dec3 had no accepted feed and no confirmed day exclusion.
+
+- [Implementation](https://github.com/tatsuuut/-g11-official-data-relay/commit/194d2fb5938e954f65a0a1d3d0d7ffe9f6a4747d) and [production marker test](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/46844416843/job/143332912035). At 17:46 JST the actual job recorded `OUTSIDE_MORNING_WINDOW` before any MORNING dispatch.
+- The initial contract run detected two obsolete cron literals in the public contract checker. [The fix](https://github.com/tatsuuut/-g11-official-data-relay/commit/1893c1421b1418d0baac264a372338966bd6be3e) checks the registered five-minute schedule and both routes for queued events. The related local suites passed 52 tests. Both production jobs passed (public runtime preparation and the full contract). [Production contract run](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/46844622097).
+- At 17:48 JST the public Actions index still had zero new schedule events since 17:40 JST. The confirmed backup commissioning result is limited to the marker and out-of-window stop.
+- The first-day checks are scheduled for Dec3 08:00 and 22:00 JST. Verify the first real three-engine predeadline LOCKs and publication, then settled NIGHT, P3 learning and app readback against the same saved authority.
