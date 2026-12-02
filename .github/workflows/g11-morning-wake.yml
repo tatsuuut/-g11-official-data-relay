@@ -1,0 +1,32 @@
+name: G11 independent morning wake
+
+on:
+  push:
+    branches: [main]
+    paths: [ops/morning-wake.txt]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  inspect:
+    if: >-
+      github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && vars.G11_RELAY_ENABLED == 'true' &&
+      startsWith(github.event.head_commit.message, '[g11-morning-wake] ')
+    concurrency:
+      group: g11-predeadline-critical-watchdog
+      cancel-in-progress: false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check dated wake and trigger missing normal MORNING
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          G11_APP_ORIGIN: ${{ secrets.APP_ENDPOINT }}
+        run: python3 scripts/morning_wake_v1.py
