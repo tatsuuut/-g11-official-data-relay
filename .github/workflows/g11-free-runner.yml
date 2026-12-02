@@ -30,7 +30,7 @@ on:
     - cron: "*/5 18-21 * * *"
     - cron: "0-5/5 22 * * *"
     - cron: "*/5 23 * * *"
-    - cron: "*/5 0-11 * * *"
+    - cron: "0-55/5 0-11 * * *"
     - cron: "0-10/5 12 * * *"
 permissions:
   actions: write
@@ -40,9 +40,36 @@ concurrency:
   group: ${{((github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]')) || (github.event_name == 'workflow_dispatch' && (inputs.phase == 'dry-run' || inputs.phase == 'night-transport'))) && 'g11-free-official-data-validation' || 'g11-free-official-data-runner'}}
   cancel-in-progress: false
 jobs:
+  operational-day-scope:
+    if: >-
+      github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
+      inputs.phase != 'repair-20260928' && vars.G11_RELAY_ENABLED == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{steps.scope.outputs.skip}}
+    steps:
+      - name: Checkout public day eligibility policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Respect explicitly excluded day before private state restoration
+        id: scope
+        env:
+          G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
+          EVENT_NAME: ${{github.event_name}}
+          REQUESTED_PHASE: ${{inputs.phase}}
+          REQUESTED_DATE: ${{inputs.operational_date}}
+          COMMIT_MESSAGE: ${{github.event.head_commit.message}}
+          TZ: Asia/Tokyo
+        run: python3 scripts/excluded_operational_day_v1.py
   run-private-runtime:
+    needs: operational-day-scope
     name: ${{github.event_name == 'workflow_dispatch' && (inputs.phase == 'predeadline' || inputs.phase == 'night' || inputs.phase == 'night-transport') && format('LIVE-{0}-{1}', inputs.phase, inputs.operational_date) || 'runtime'}}
     if: >-
+      needs.operational-day-scope.outputs.skip != 'true' &&
       github.repository_id == '1367703708' &&
       github.ref == 'refs/heads/main' &&
       inputs.phase != 'repair-20260928' &&
@@ -111,7 +138,7 @@ jobs:
                 phase="morning"
                 if (( 10#${hhmm} >= 800 && 10#${hhmm} < 2200 )); then phase=predeadline; fi
                 ;;
-              "*/5 23 * * *"|"*/5 0-11 * * *"|"0-10/5 12 * * *")
+              "*/5 23 * * *"|"*/5 0-11 * * *"|"0-55/5 0-11 * * *"|"0-10/5 12 * * *")
                 phase="predeadline"
                 ;;
               *)

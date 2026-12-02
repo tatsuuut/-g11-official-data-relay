@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/g11-free-runner.yml"
 MORNING_CRONS = ("15-55/5 17 * * *", "*/5 18-21 * * *", "0-5/5 22 * * *")
-DAY_CRONS = ("*/5 23 * * *", "*/5 0-11 * * *", "0-10/5 12 * * *")
+DAY_CRONS = ("*/5 23 * * *", "*/5 0-11 * * *", "0-55/5 0-11 * * *", "0-10/5 12 * * *")
 
 
 def production_resolver():

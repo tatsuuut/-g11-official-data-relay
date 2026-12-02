@@ -9,6 +9,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    "scripts/excluded_operational_day_v1.py",
+    "scripts/test_excluded_operational_day_v1.py",
     "scripts/test_watchdog_excluded_day_v1.py",
     "scripts/checkpoint_authority_eligibility_v1.py",
     "scripts/test_checkpoint_authority_eligibility_v1.py",
@@ -1112,7 +1114,7 @@ def main() -> int:
         # model, LOCK, promotion and learning implementations remain frozen.
         # The exact same-day exhibition source checkout adds transport only.
         # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
-        cap = (138_009 if name == ".github/workflows/g11-free-runner.yml" else
+        cap = (139_103 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")

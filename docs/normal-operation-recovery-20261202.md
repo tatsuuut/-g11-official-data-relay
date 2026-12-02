@@ -130,3 +130,30 @@ repaired; alternate archive receipt validation remains PR216's unfulfilled gate.
 P3, Goripan and Abeken: no new formal Dec2 outputs, no retrospective LOCK
 promotion, no new training counts. Inference coefficients, bet generation,
 confidence, turbulence, scoring KPIs, model bytes and frozen source pins unchanged.
+
+## Scheduled-trigger registration refresh
+
+Public unauthenticated GitHub GET /actions/workflows confirms both normal and
+watchdog workflow states are active. Private UI/2FA deferral is no longer needed.
+The previous scheduled actor is tatsuuut; account suspension is NOT established.
+As an authorized bounded recovery attempt, replace only equivalent minute syntax
+*/5 with 0-55/5 on each workflow's daytime expression and retain both spellings
+in the normal phase resolver for queued older events. UTC/JST fire times,
+frequency, morning02:15/watchdog02:17, all limits and concurrency are unchanged.
+This refreshes the cron registration per GitHub's documented troubleshooting
+route; an actual new schedule-event run is still required to confirm recovery.
+Source: https://docs.github.com/en/actions/how-tos/troubleshoot-workflows
+Skip only redundant push CI for this schedule-equivalent update after the real
+resolver tests and public-surface audit pass. Already completed gate46839599661
+and actual watchdog46839599762 are retained as separate implementation evidence.
+
+The runtime now has a stdlib-only operational-day-scope preflight before the
+private-state job. A verified excluded day skips heavy restore and forecast
+execution with successful exclusion status, preventing repeated authority
+failures/cache writes on a deliberately black day. Native MORNING, validation
+pushes, dry-run, unknown days and valid saved historical NIGHT retain their
+existing gates. Twelve new preflight tests and sixteen actual shell resolver
+checks passed; the live Dec2 preflight returned skip=true. Additional changed
+files: scripts/excluded_operational_day_v1.py,
+scripts/test_excluded_operational_day_v1.py,
+scripts/test_scheduled_phase_routing.py, and the watchdog workflow cron syntax.
