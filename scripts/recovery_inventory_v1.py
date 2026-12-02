@@ -106,6 +106,38 @@ ORIGINAL_RECOVERY = {
          'g11-state-v3-2026-11-27-45994034079')),
 }
 
+# A later failed run may carry files. It is never an original or restore candidate.
+CARRIER_DAY = '2026-11-27'
+CARRIER_KEY = 'g11-state-v3-2026-12-01-46677776944'
+CARRIER_ID = 11388908304
+CARRIER_SIZE = 3744271651
+CARRIER_SUBJECT = '[nov27-carried-inventory]'
+
+
+def select_carrier():
+    from urllib.parse import urlencode
+    require(os.environ.get('GITHUB_REPOSITORY') == REPOSITORY
+            and os.environ.get('GITHUB_REF') == 'refs/heads/main'
+            and os.environ.get('GITHUB_EVENT_NAME') == 'push'
+            and os.environ.get('GITHUB_RUN_ATTEMPT') == '1', 'CARRIER_RUN_SCOPE')
+    head = read_json(Path(os.environ['GITHUB_EVENT_PATH'])).get('head_commit') or {}
+    require(head.get('message') == CARRIER_SUBJECT and head.get('id') == os.environ['GITHUB_SHA'],
+            'CARRIER_PUSH_BINDING')
+    query = urlencode({'key': CARRIER_KEY, 'ref': 'refs/heads/main', 'per_page': 100})
+    result = subprocess.run(['gh', 'api', 'repos/' + REPOSITORY + '/actions/caches?' + query],
+                            capture_output=True, text=True, timeout=40, check=False)
+    require(result.returncode == 0, 'CARRIER_METADATA_UNAVAILABLE')
+    data = json.loads(result.stdout)
+    require(type(data.get('actions_caches')) is list and data.get('total_count') == 1
+            and len(data['actions_caches']) == 1, 'CARRIER_CACHE_UNAVAILABLE')
+    row = data['actions_caches'][0]
+    require(row.get('key') == CARRIER_KEY and row.get('id') == CARRIER_ID
+            and row.get('ref') == 'refs/heads/main' and row.get('size_in_bytes') == CARRIER_SIZE,
+            'CARRIER_IDENTITY_MISMATCH')
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        output.write('cache_key=' + CARRIER_KEY + '\n')
+    return {'status': 'DESCENDANT_CACHE_ID_VERIFIED', 'cache_id': CARRIER_ID}
+
 
 def select_original(day):
     from urllib.parse import urlencode
@@ -193,13 +225,15 @@ def select_cache():
             'encrypted_bytes': row['size_in_bytes'], 'cache_storage': storage_evidence()}
 
 
-def extract_checkpoint(cipher, destination, original_day=None):
+def extract_checkpoint(cipher, destination, original_day=None, *, carried=False):
     require(destination.parent.resolve() == Path(os.environ['RUNNER_TEMP']).resolve(),
             'DISPOSABLE_DESTINATION_REQUIRED')
     require(not destination.exists() and not destination.is_symlink(), 'DESTINATION_EXISTS')
     selected = os.environ.get('SELECTED_CHECKPOINT', '')
     require(selected and selected == os.environ.get('RESTORED_CHECKPOINT'), 'EXACT_RESTORE_REQUIRED')
-    if original_day is not None:
+    if carried:
+        require(original_day is None and selected == CARRIER_KEY, 'CARRIER_CACHE_KEY_BINDING')
+    elif original_day is not None:
         require(original_day in ORIGINAL_RECOVERY and selected in ORIGINAL_RECOVERY[original_day][2], 'ORIGINAL_CACHE_KEY_BINDING')
     else:
         require(re.fullmatch(r'g11-state-v4-(?:critical|published)-' + DAY
@@ -418,29 +452,76 @@ def compare_bindings(expected, paths, digest, prefix):
             'missing_file_count': missing, 'mismatched_file_count': mismatch, 'files': output}
 
 
+def carried_inventory(report):
+    authority, source, _ = ORIGINAL_RECOVERY[CARRIER_DAY]
+    info = report['days'][CARRIER_DAY]
+    phases = info.get('phases', {})
+    # A surviving subset of otherwise matching bindings cannot certify the original.
+    # The Nov28 inventory observed at least these Nov27 counts (run 46085709561).
+    known_coverage = (phases.get('MORNING', {}).get('bound_file_count', 0) >= 719
+                      and phases.get('PREDEADLINE', {}).get('bound_file_count', 0) >= 605
+                      and phases.get('PREDEADLINE', {}).get('binding_record_count', 0) >= 70)
+    try:
+        verify_original_inventory(report, CARRIER_DAY)
+        complete = known_coverage
+    except RuntimeError:
+        complete = False
+    snapshot_paths = {row['path_sha256'] for row in report['snapshot_files']}
+    race_files = {kind: sha(('store/snapshots/predeadline/' + kind + '-20261127-20-12.json').encode())
+                  in snapshot_paths for kind in ('predeadline-prediction', 'venue-market', 'published-exhibition')}
+    result = report['previous_result_sources'].get('result-k-20261127', {})
+    def counts(binding):
+        return {key: binding.get(key) for key in ('bound_file_count', 'matched_file_count',
+                'missing_file_count', 'mismatched_file_count', 'binding_record_count')}
+    return {'status': 'KNOWN_BINDINGS_MATCHED_IN_DESCENDANT' if complete else 'NOT_RECOVERED',
+            'day': CARRIER_DAY, 'cache_id': CARRIER_ID,
+            'authority_present': info['authority_present'],
+            'authority_matches': bool(info.get('authority_self_hash_valid')
+                                      and info.get('authority_sha256') == authority),
+            'source_matches': info.get('runtime_source_sha') == source,
+            'source_archive_matches': bool(info.get('source_archive_bytes_match')),
+            'model': counts(info.get('model_binding', {})),
+            'phases': {phase: counts(phases.get(phase, {})) for phase in ('MORNING', 'PREDEADLINE')},
+            'known_binding_coverage': known_coverage,
+            'race_20_12_file_present': race_files,
+            'nov27_official_result_receipt_and_bytes_match': bool(result.get('source_id_matches') == 1
+                                                        and result.get('matching_response_byte_count') == 1),
+            'backup_candidates': report['backup_candidate_count'],
+            'archives_with_nov27_members': sum(row.get('previous_day_member_count', 0) > 0
+                                               for row in report['backup_candidates']),
+            'production_mutated': False, 'prediction_executed': False, 'site_write': False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     select = sub.add_parser('select')
-    select.add_argument('--original-day', choices=DAYS)
     extract = sub.add_parser('extract')
     extract.add_argument('--cipher', type=Path, required=True)
     extract.add_argument('--destination', type=Path, required=True)
-    extract.add_argument('--original-day', choices=DAYS)
     check = sub.add_parser('check')
     check.add_argument('--state', type=Path, required=True)
     check.add_argument('--host-netns', required=True)
-    check.add_argument('--original-day', choices=DAYS)
+    for command in (select, extract, check):
+        scope = command.add_mutually_exclusive_group()
+        scope.add_argument('--original-day', choices=DAYS)
+        scope.add_argument('--carried-nov27', action='store_true')
     args = parser.parse_args()
     try:
         if args.command == 'select':
-            report = select_original(args.original_day) if args.original_day else select_cache()
+            if args.carried_nov27:
+                report = select_carrier()
+            else:
+                report = select_original(args.original_day) if args.original_day else select_cache()
         elif args.command == 'extract':
-            report = extract_checkpoint(args.cipher, args.destination, args.original_day)
+            report = extract_checkpoint(args.cipher, args.destination, args.original_day,
+                                        carried=args.carried_nov27)
         else:
             enforce_checker_isolation(args.state, args.host_netns)
             report = inspect_state(args.state)
-            if args.original_day:
+            if args.carried_nov27:
+                report = carried_inventory(report)
+            elif args.original_day:
                 report = verify_original_inventory(report, args.original_day)
         print(json.dumps(report, ensure_ascii=True, sort_keys=True, separators=(',', ':')))
         return 0

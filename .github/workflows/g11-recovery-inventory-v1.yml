@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        day: ['2026-11-28', '2026-11-27']
+        scope: ${{ fromJSON(github.event_name == 'push' && github.event.head_commit.message == '[nov27-carried-inventory]' && '["--carried-nov27"]' || '["--original-day=2026-11-28","--original-day=2026-11-27"]') }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUNBUFFERED: '1'
@@ -45,11 +45,11 @@ jobs:
           ' >/dev/null 2>&1 || { echo '{"status":"BLOCKED","error_code":"OS_ISOLATION_UNAVAILABLE"}'; exit 1; }
           echo '{"status":"ISOLATION_PRECHECK_PASS"}'
 
-      - name: Select exact incident original without a fallback
+      - name: Select exact scoped checkpoint without a fallback
         id: selected
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/recovery_inventory_v1.py select --original-day '${{ matrix.day }}'
+        run: python3 -B scripts/recovery_inventory_v1.py select '${{ matrix.scope }}'
 
       - name: Restore the exact encrypted checkpoint without fallback
         id: restored
@@ -58,6 +58,12 @@ jobs:
           path: .relay-cache/state.tgz.gpg
           key: ${{ steps.selected.outputs.cache_key }}
           fail-on-cache-miss: true
+
+      - name: Recheck fixed descendant cache identity after restore
+        if: matrix.scope == '--carried-nov27'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/recovery_inventory_v1.py select --carried-nov27
 
       - name: Authenticate and fully extract a disposable copy without day reset
         env:
@@ -69,9 +75,9 @@ jobs:
           python3 -B scripts/recovery_inventory_v1.py extract
           --cipher .relay-cache/state.tgz.gpg
           --destination '${{ runner.temp }}/g11-recovery-inventory-state'
-          --original-day '${{ matrix.day }}'
+          '${{ matrix.scope }}'
 
-      - name: Verify exact original authority and LOCK inventory with no network or credentials
+      - name: Verify scoped authority and LOCK inventory with no network or credentials
         shell: bash
         run: |
           set -euo pipefail
@@ -83,8 +89,8 @@ jobs:
             mount --bind "$1" "$1"
             mount -o remount,bind,ro "$1"
             exec env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
-              /usr/bin/python3 -B "$2" check --state "$1" --host-netns "$3" --original-day "$4"
-          ' audit "$audit_state" "$audit_script" "$audit_host_netns" '${{ matrix.day }}'
+              /usr/bin/python3 -B "$2" check --state "$1" --host-netns "$3" "$4"
+          ' audit "$audit_state" "$audit_script" "$audit_host_netns" '${{ matrix.scope }}'
 
       - name: Remove only the disposable recovery copy and ciphertext
         if: always()
