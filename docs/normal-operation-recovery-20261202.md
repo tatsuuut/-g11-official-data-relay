@@ -89,3 +89,44 @@ acquisition, timely saved LOCKs, public display and settled NIGHT evidence.
   settings inspection is held at GitHub's existing 2FA verification reminder.
   User approval for postponing this one reminder was requested after automatic
   review rejected the initial click; no 2FA/account security setting was changed.
+
+## Changed files
+
+Relay (this repository):
+- .github/workflows/g11-free-runner.yml
+- scripts/audit_public_surface.py
+- scripts/daily_runtime_bootstrap_v1.py
+- scripts/checkpoint_authority_eligibility_v1.py
+- scripts/test_checkpoint_authority_eligibility_v1.py
+- scripts/rescue_night_result_parser_v1.py
+- scripts/test_normal_night_saved_input_scope_v1.py
+- scripts/test_runtime_preparation_v1.py
+- scripts/predeadline_watchdog_v1.py
+- scripts/test_watchdog_excluded_day_v1.py
+- docs/normal-operation-recovery-20261202.md
+
+Site source93a6afea1856020c9a0ec88bf85cf8618dbf7e99:
+- app/page.tsx
+- app/globals.css
+- components/g11-day-validity.tsx
+- lib/g11-day-validity.ts
+- worker/g11-day-validity.ts
+- worker/index.ts
+- tests/g11-day-validity.test.mjs
+- tests/g11-day-validity-server.test.mjs
+- lib/g11-app-release.ts (generated release identity)
+
+boat-brain-lab source/model/logic files: no changes; PR216 inspected and held.
+
+## Route and engine verification limit
+
+Route1 national STOP policy unchanged. Route2 registered published input/venue
+odds adapter and route3 BOATCAST/original exhibition decoder remain connected
+through the existing shared capture path; same source restrictions, provider
+holds, deadline checks and approved hashes remain. No new real acquisition via
+any of these routes was asserted. The saved decoder's normal-NIGHT wiring was
+repaired; alternate archive receipt validation remains PR216's unfulfilled gate.
+
+P3, Goripan and Abeken: no new formal Dec2 outputs, no retrospective LOCK
+promotion, no new training counts. Inference coefficients, bet generation,
+confidence, turbulence, scoring KPIs, model bytes and frozen source pins unchanged.
