@@ -67,3 +67,25 @@ acquisition, timely saved LOCKs, public display and settled NIGHT evidence.
   Unknown/unavailable status does not pretend that a canonical record is absent.
 - Schedule creation still requires a scheduled-event run, separately from the
   confirmed push-event startup. No today's post-deadline forecasts were generated.
+
+## Actual post-application outcomes
+
+- runtime46838942007: DRY_RUN_PASS; STATE_PRESENT=false for Dec2.
+  Dec3 NEXT_OPERATIONAL_DAY_AUTHORITY_DRY_RUN passed with original approved
+  source614905a4, prediction_executed=false, production_state_mutated=false,
+  site_write=false. Contract gate46838941995 passed both jobs.
+- Watchdog commit: https://github.com/tatsuuut/-g11-official-data-relay/commit/f1cc3bc7a1e45e8df77380d98d0515d7f994abda
+  Actual run: https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/46839599762
+  Log: G11_DAYTIME_RECOVERY=EXCLUDED_DAY_NO_AUTHORITY_NO_REGENERATION.
+  No rescue dispatch or official acquisition was made by that run.
+- Existing original-recovery run46087167919/job140799335634 already reports
+  ORIGINAL_CHECKPOINT_NOT_RETAINED for Nov27. The unchanged original cache
+  selection was not rerun. This blocks original-state validation of PR216;
+  fixture evidence cannot substitute for lost receipts/LOCKs or NIGHT facts.
+- Missing normal NIGHT on excluded Nov29-Dec2 cannot produce valid new P3
+  training samples. Existing facts and learned model files remain untouched.
+- At the latest bounded query, no new schedule-event run was confirmed.
+  Push-event startup and watchdog behavior are verified separately. Account
+  settings inspection is held at GitHub's existing 2FA verification reminder.
+  User approval for postponing this one reminder was requested after automatic
+  review rejected the initial click; no 2FA/account security setting was changed.
