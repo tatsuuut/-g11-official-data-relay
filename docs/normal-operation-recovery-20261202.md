@@ -50,3 +50,20 @@ all saved LOCK/BET/NIGHT bytes and all prediction/model/KPI rules stay immutable
 
 Status: PARTIAL; implementation and local verification are distinct from real
 acquisition, timely saved LOCKs, public display and settled NIGHT evidence.
+
+## Applied evidence and next gate
+
+- Relay main commit: https://github.com/tatsuuut/-g11-official-data-relay/commit/79bb16540ca7e67d4685459d4f96b4272e94eadb
+- New runtime startup: https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/46838942007
+- Contract gate: https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/46838941995
+- Site version547/source93a6afea1856020c9a0ec88bf85cf8618dbf7e99 published.
+  Production browser verified 2026-12-02 BLACK and no normal daily panels.
+  /api/g11-day-validity verifies Dec2 excluded; Nov28 confirmed canonical.
+- Supported client identification reference (read 2026-12-02):
+  https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/
+- Watchdog now honors exact-day explicit incident exclusion from the own-Site
+  status API before spending same-day-rescue attempts. Its 3 new tests plus
+  existing 60 watchdog tests passed; actual Dec2 status GET returned true.
+  Unknown/unavailable status does not pretend that a canonical record is absent.
+- Schedule creation still requires a scheduled-event run, separately from the
+  confirmed push-event startup. No today's post-deadline forecasts were generated.

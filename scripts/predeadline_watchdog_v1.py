@@ -522,6 +522,32 @@ def check_published_official_inputs(day, now=None):
     return 0
 
 
+def confirmed_excluded_day(origin, day):
+    """Honor explicit incident exclusion; missing/unreachable feed alone is not proof."""
+    from daily_runtime_delivery_v1 import ORIGIN
+    from predeadline_dispatch_v1 import NoRedirect
+    from urllib.request import build_opener
+    if origin != ORIGIN:
+        raise ValueError("WATCHDOG_DAY_VALIDITY_ORIGIN")
+    url = ORIGIN + "/api/g11-day-validity?date=" + day
+    request = Request(url, headers={"Accept": "application/json", "Accept-Encoding": "identity",
+        "User-Agent": "G11-Relay/1.0 (+https://github.com/tatsuuut/-g11-official-data-relay)"})
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=10) as response:
+            if response.status != 200 or response.geturl() != url:
+                return False
+            raw = response.read(16385)
+            if len(raw) > 16384:
+                return False
+            value = json.loads(raw)
+        return (type(value) is dict and value.get("schema") == "G11_DAY_VALIDITY_V1"
+            and value.get("date") == day and value.get("status") == "NO_CANONICAL_MORNING"
+            and value.get("normal_operation_eligible") is False
+            and value.get("canonical_records_mutated") is False and value.get("display_only") is True)
+    except (OSError, ValueError, TimeoutError):
+        return False
+
+
 def main(now: datetime | None = None) -> None:
     if os.environ.get("G11_ARM_MORNING") == "true":
         print("G11_MORNING_ARM=" + arm_morning_handoff())
@@ -545,6 +571,9 @@ def main(now: datetime | None = None) -> None:
     feed = day_feed(origin, day)
     base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
     if not feed or feed.get("status") == "WAITING_FOR_FIRST_VERIFIED_FEED":
+        if day >= "2026-11-29" and confirmed_excluded_day(origin, day):
+            print("G11_DAYTIME_RECOVERY=EXCLUDED_DAY_NO_AUTHORITY_NO_REGENERATION")
+            return
         url = base + "/runs?branch=main&per_page=100"
         status = daytime_recovery_decision(feed, _get(url, token)["workflow_runs"], now)
         if status == "DISPATCH_SAME_DAY_RESCUE":

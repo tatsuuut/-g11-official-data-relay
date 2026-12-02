@@ -9,6 +9,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    "scripts/test_watchdog_excluded_day_v1.py",
     "scripts/checkpoint_authority_eligibility_v1.py",
     "scripts/test_checkpoint_authority_eligibility_v1.py",
     "scripts/test_normal_night_saved_input_scope_v1.py",
