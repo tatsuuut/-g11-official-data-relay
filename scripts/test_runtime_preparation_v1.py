@@ -425,6 +425,13 @@ class MorningAuthorityReadbackTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ,{'G11_APP_ORIGIN':self.origin}))
         self.enterContext(patch('urllib.request.build_opener',return_value=self.opener))
     def test_success(self): self.assertEqual(guard.read_accepted_day(MORNING_GUARD_DAY),{'status':'PASS'})
+    def test_app_identifies_itself_on_exact_site_origin_only(self):
+        guard.read_accepted_day(MORNING_GUARD_DAY)
+        request = self.opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, self.url)
+        self.assertEqual(request.get_header('User-agent'),
+            'G11-Relay/1.0 (+https://github.com/tatsuuut/-g11-official-data-relay)')
+        self.assertNotIn('Mozilla', request.get_header('User-agent'))
     def test_hash_mismatch(self):
         self.reply.headers={}
         with self.assertRaisesRegex(RuntimeError,'READBACK_INVALID'):guard.read_accepted_day(MORNING_GUARD_DAY)

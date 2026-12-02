@@ -9,6 +9,10 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    "scripts/checkpoint_authority_eligibility_v1.py",
+    "scripts/test_checkpoint_authority_eligibility_v1.py",
+    "scripts/test_normal_night_saved_input_scope_v1.py",
+    "docs/normal-operation-recovery-20261202.md",
     ".github/workflows/g11-recovery-inventory-v1.yml",
     "scripts/recovery_inventory_v1.py",
     "scripts/independent_original_display_v1.py",
@@ -1106,8 +1110,8 @@ def main() -> int:
         # The named seed2 owner command and fingerprint add exactly 669 bytes;
         # model, LOCK, promotion and learning implementations remain frozen.
         # The exact same-day exhibition source checkout adds transport only.
-        # MORNING authority guard and fail-closed persistence add 739 reviewed bytes.
-        cap = (136_762 if name == ".github/workflows/g11-free-runner.yml" else
+        # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
+        cap = (138_009 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")

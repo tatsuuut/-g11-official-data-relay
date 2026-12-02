@@ -200,7 +200,8 @@ def read_accepted_day(day):
     if date.fromisoformat(day).isoformat() != day:
         raise RuntimeError("MORNING_SITE_DAY_FORMAT")
     url = ORIGIN + "/api/g11-feed?" + urlencode({"date": day})
-    req = Request(url, headers={"Accept": "application/json", "Accept-Encoding": "identity"})
+    req = Request(url, headers={"Accept": "application/json", "Accept-Encoding": "identity",
+                                "User-Agent": "G11-Relay/1.0 (+https://github.com/tatsuuut/-g11-official-data-relay)"})
     try:
         with build_opener(NoRedirect()).open(req, timeout=30) as response:
             raw = response.read(32 * 1024 * 1024 + 1)

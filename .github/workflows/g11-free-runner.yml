@@ -1001,6 +1001,11 @@ jobs:
             echo 'ready=false' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
+          eligible=true
+          if [[ '${{steps.due.outputs.operational_date}}' > '2026-11-26' ]] && ! python3 scripts/checkpoint_authority_eligibility_v1.py --state-root .relay-state --day '${{steps.due.outputs.operational_date}}'; then
+            eligible=false
+            echo 'G11_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
+          fi
           mkdir -p .relay-cache
           encrypted=".relay-cache/state.tgz.gpg"
           exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
@@ -1008,7 +1013,14 @@ jobs:
             --output "${encrypted}"
           exec 3<&-
           test -s "${encrypted}"
-          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+          echo "ready=${eligible}" >> "${GITHUB_OUTPUT}"
+          if [ "${eligible}" != true ]; then echo 'quarantined=true' >> "${GITHUB_OUTPUT}"; fi
+      - name: Preserve unverified encrypted state outside runtime restore lanes
+        if: always() && steps.encrypt-state.outputs.quarantined == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: g11-failure-evidence-v1-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}
       - name: Save only encrypted runtime state
         if: >-
           always() && steps.encrypt-state.outputs.ready == 'true' &&
@@ -1885,6 +1897,11 @@ jobs:
           set -euo pipefail
           if [ ! -f ".relay-state/daily-runtime/${{steps.due.outputs.operational_date}}/authority.json" ] && [ ! -f .relay-state/rescue/boundary.json ]; then
             echo 'ready=false' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [[ '${{steps.due.outputs.operational_date}}' > '2026-11-26' ]] && ! python3 scripts/checkpoint_authority_eligibility_v1.py --state-root .relay-state --day '${{steps.due.outputs.operational_date}}'; then
+            echo 'ready=false' >> "${GITHUB_OUTPUT}"
+            echo 'G11_DELIVERY_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
             exit 0
           fi
           mkdir -p .relay-cache

@@ -196,7 +196,13 @@ def run_relay():
                 if '--phase' in arguments and arguments[arguments.index('--phase')+1] == 'night':
                     from g11.canonical import official_pipeline
                     from night_archive_continuity_v1 import isolated_night_archive
-                    with isolated_night_archive(official_pipeline):
+                    from isolated_research_runner_v1 import saved_exhibition_input_scope
+                    state = Path(arguments[arguments.index('--state-root')+1]).resolve()
+                    day = arguments[arguments.index('--operational-date')+1]
+                    # Read already activated exhibition receipts with the same
+                    # decoder used for their saved LIVE publication. This is a
+                    # read-only scope; it cannot activate or acquire new input.
+                    with saved_exhibition_input_scope(state, day), isolated_night_archive(official_pipeline):
                         return relay.main(arguments)
                 return relay.main(arguments)
             runpy.run_module(target, run_name='__main__')

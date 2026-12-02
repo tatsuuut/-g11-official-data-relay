@@ -1,0 +1,52 @@
+# 2026-12-02 integrated operational recovery
+
+Scope: transport/persistence only. Daily authority, retained source archives,
+all saved LOCK/BET/NIGHT bytes and all prediction/model/KPI rules stay immutable.
+
+## Implemented and locally verified
+
+- Full-state and delivery-cache promotion now require the retained same-day
+  authority and exact existing LOCK bindings. An incomplete job can still retain
+  valid authority and predictions. Completed MORNING before the first LIVE needs
+  no fabricated PREDEADLINE binding. Unverified full ciphertext goes to a distinct
+  `g11-failure-evidence-v1-*` cache namespace excluded from existing restore lanes.
+- Normal NIGHT enters the already-activated read-only exhibition input decoder
+  scope, matching the existing saved-publication path. No new activation or
+  acquisition, no change to the day's source pin.
+- Eligibility: 13 offline tests including 3 using the existing private authority
+  implementation in a disposable archive; source not copied into this repository.
+- Normal NIGHT entrypoint: 3 focused offline tests. Existing full checkpoint
+  persistence gates: 9 tests. Fixture results are not production results.
+
+## Confirmed current evidence
+
+- No new Actions after run 46683828290 (2026-12-02 00:49:58 JST) in the
+  queried run index. Its WILD4 job waited for the current canonical state.
+- Normal and watchdog cron expressions exist. Account billing and individual
+  workflow activation remain unverified; repository is public and enabled.
+- Accepted 2026-11-28 MORNING feed matches protected authority
+  `819fd40eb3a5000707af4061529a7686260cfdc6dfe889cba33e56ffa272b9d4`.
+- G11 Site readback with Python's default client received 403/error1010, while
+  the existing curl readback returned the protected November 28 record and a
+  date-specific 404 for December 2. Cloudflare documents descriptive application
+  User-Agent as its supported client configuration. User explicitly approved this exact self-Site-only configuration after automatic
+  review held the first probe. The corrected read_accepted_day returned the protected November28 authority
+  and legitimate absent-day results for November29/30 and December1/2; implementation keeps exact-origin, hash,
+  no-redirect and accepted-morning guards unchanged.
+
+## Remaining, not declared recovered
+
+- Actions schedule creation, real runner execution of this revision, same-day
+  authority restore from an authentic original, new shared input acquisition,
+  each of three engines' timely formal LOCK/publication/readback and NIGHT.
+- Existing failed caches are preserved. No blind fallback or cache deletion.
+- PR boat-brain-lab#216 is still draft at bbed934aa7cbb778fe5a5dcc4c355dac48aacfad.
+  Reuse its alternate-receipt binding after actual saved-state validation; do
+  not merge merely because its isolated tests passed.
+- The Site adds an incident-backed black/excluded-day projection. Verified
+  accepted canonical feeds override incident absence rules. Missing HTTP data
+  alone is not proof that a saved original never existed. No synthetic feed or
+  retrospective prediction is created.
+
+Status: PARTIAL; implementation and local verification are distinct from real
+acquisition, timely saved LOCKs, public display and settled NIGHT evidence.
