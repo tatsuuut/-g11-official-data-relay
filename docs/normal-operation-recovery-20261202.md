@@ -157,3 +157,24 @@ checks passed; the live Dec2 preflight returned skip=true. Additional changed
 files: scripts/excluded_operational_day_v1.py,
 scripts/test_excluded_operational_day_v1.py,
 scripts/test_scheduled_phase_routing.py, and the watchdog workflow cron syntax.
+
+## Final bounded verification snapshot — 2026-12-02 17:31 JST
+
+Latest applied operational commit:
+https://github.com/tatsuuut/-g11-official-data-relay/commit/0efac7de7d39b58fd8b587186c05a5bf784ceb8c
+The workspace and pushed source matched before this report-only update.
+Site version547 is published and Dec2 black display verified in production.
+All four incident dates29/30Nov and1/2Dec returned excluded=false-eligible,
+canonical_records_mutated=false; Nov28 returned canonical confirmed.
+Both actual source contract gates46838941995 and46839599661 passed. Runtime
+safe validation46838942007 and watchdog46839599762 succeeded in their stated scopes.
+The preflight's live Dec2 decision was skip=true before private restoration.
+Four bounded public schedule-index observations through08:31:28UTC still found
+zero schedule-event runs after08:25UTC. Cron registration refresh is applied,
+but periodic firing is NOT verified or declared recovered. Account billing/
+schedule-actor restrictions are not established by the available evidence.
+
+Overall PARTIAL. No new official input, three-engine timely formal LOCK or
+settled NIGHT/learning is claimed. Those require a genuine canonical morning
+and actual subsequent race/day evidence. Do not regenerate excluded dates.
+Resume from this snapshot rather than repeating prior logs or isolated tests.
