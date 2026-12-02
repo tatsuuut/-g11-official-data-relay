@@ -57,14 +57,14 @@ def audit_public() -> dict[str, object]:
     # PREDEADLINE scheduler and resolver must stay coupled exactly.
     pre_crons = (
         'cron: "*/5 23 * * *"',
-        'cron: "*/5 0-11 * * *"',
+        'cron: "0-55/5 0-11 * * *"',
         'cron: "0-10/5 12 * * *"',
     )
     for cron in pre_crons:
         require_text(free, cron, f"PREDEADLINE_CRON_MISSING:{cron}")
     require_text(
         free,
-        '"*/5 23 * * *"|"*/5 0-11 * * *"|"0-10/5 12 * * *")',
+        '"*/5 23 * * *"|"*/5 0-11 * * *"|"0-55/5 0-11 * * *"|"0-10/5 12 * * *")',
         "PREDEADLINE_RESOLVER_SET",
     )
     require_text(free, 'phase="predeadline"', "PREDEADLINE_RESOLVER_PHASE")
