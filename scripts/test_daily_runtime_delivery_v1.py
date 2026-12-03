@@ -831,6 +831,18 @@ class FirstLiveReadbackEvidenceTests(unittest.TestCase):
         self.assertEqual(parent.read_bytes(), parent_bytes)
         self.assertEqual(self.saved_lock.read_bytes(), saved_lock)
 
+
+    def test_engine_qualification_is_independent_for_p3_and_v53(self):
+        self.feed["races"][0]["formal_status"] = "EXCLUDED"
+        records, _ = self.observe()
+        self.assertEqual([row["engine"] for row in records], ["V53"])
+        self.assertEqual({path.parent.name for path in self.evidence_bytes()}, {"V53"})
+        self.feed["races"][0]["formal_status"] = "FORMAL"
+        self.feed["races"][0]["abeken_shadow"]["v53"]["formal_use"] = False
+        records, _ = self.observe(payload="f" * 64)
+        self.assertEqual([row["engine"] for row in records], ["P3"])
+        self.assertEqual({path.parent.name for path in self.evidence_bytes()}, {"P3", "V53"})
+
     def test_late_first_observation_only_leaves_timeliness_unproved(self):
         records, _ = self.observe(at=delivery.datetime.fromisoformat(
             self.day + "T10:01:00+09:00"))

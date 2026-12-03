@@ -644,7 +644,8 @@ def remember_first_live_readback(state, incoming, raw, authority, receipt,
     def views(row):
         result = {}
         p3 = row.get("predeadline")
-        if isinstance(p3, dict) and p3.get("status") == "READY":
+        if (row.get("formal_status") == "FORMAL"
+                and isinstance(p3, dict) and p3.get("status") == "READY"):
             result["P3"] = transport.project("predeadline", p3)
         shadow = row.get("abeken_shadow")
         v53 = shadow.get("v53") if isinstance(shadow, dict) else None
@@ -666,9 +667,7 @@ def remember_first_live_readback(state, incoming, raw, authority, receipt,
             race), "FIRST_READBACK_RACE")
         seen.add(race)
         actual = actual_rows.get(race)
-        if (row.get("formal_status") != "FORMAL"
-                or not isinstance(actual, dict)
-                or actual.get("formal_status") != "FORMAL"
+        if (not isinstance(actual, dict)
                 or actual.get("deadline_jst") != row.get("deadline_jst")):
             continue
         candidates = views(row)
