@@ -176,6 +176,34 @@ class DailyDeliveryTests(unittest.TestCase):
                 delivery.deliver(self.s.state,self.s.feed_path,delivery.ORIGIN,attempts=1,include_optional_inputs=False)
             extra.assert_not_called()
 
+
+    def test_optional_readback_evidence_failure_does_not_retry_verified_delivery(self):
+        site = StagedSite(self.s)
+        self.s.feed_path.write_bytes(hot.compact(site.feed))
+        verified = site.fetch("read-only-fixture")
+
+        def unavailable(state, feed, raw, authority, receipt, implementation, at):
+            path = implementation.day_root(state, DAY) / "delivery/PREDEADLINE" / (
+                receipt["site_payload_sha256"] + ".json")
+            self.assertEqual(json.loads(path.read_bytes()), receipt)
+            raise RuntimeError("Bearer fixture-sensitive-error")
+
+        with patch.object(delivery.hot, "publish", return_value=verified) as send, \
+                patch.object(delivery.hot, "fetch") as fetch, \
+                patch.object(delivery, "remember_first_live_readback",
+                             side_effect=unavailable) as evidence, \
+                patch("builtins.print") as output:
+            receipt = delivery.deliver(
+                self.s.state, self.s.feed_path, delivery.ORIGIN,
+                include_optional_inputs=False)
+        self.assertEqual(receipt["site_get_readback"], "PASS")
+        send.assert_called_once()
+        evidence.assert_called_once()
+        fetch.assert_not_called()
+        logged = repr(output.call_args_list)
+        self.assertIn("FIRST_READBACK_EVIDENCE_UNAVAILABLE", logged)
+        self.assertNotIn("fixture-sensitive-error", logged)
+
     def test_C_chunk_failure_retries_checkpoint_transport_only(self):
         site = StagedSite(self.s, failure="chunk")
         # Any attempt to settle after checkpoint creation is a regression.
@@ -715,3 +743,200 @@ class DelayedRecoverySourceSelectionTests(unittest.TestCase):
     def test_missing_authority_never_falls_back_to_an_old_runtime(self):
         with self.assertRaisesRegex(RuntimeError, "DAILY_AUTHORITY_UNKNOWN"):
             self.prepare(self.root / "missing", "2026-10-19")
+
+
+class FirstLiveReadbackEvidenceTests(unittest.TestCase):
+    """Synthetic saved LOCKs and exact response bytes; no acquisition or models."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name)
+        self.day = "2026-12-03"
+        self.race = "20261203-01-01"
+        self.authority = {
+            "operational_date_jst": self.day, "authority_sha256": "a" * 64,
+            "runtime_source_sha": "b" * 40, "immutable": True,
+            "p3": {}, "abeken_v53": {}, "wild": {}, "true_ai": {},
+        }
+        live = {"status": "READY", "snapshot_sha256": "c" * 64,
+                "captured_at_jst": self.day + "T09:54:00+09:00",
+                "practical_bets": ["1-2-3"], "production_points": 1}
+        v53 = {"snapshot_sha256": "d" * 64,
+               "captured_at_jst": self.day + "T09:54:00+09:00",
+               "locked_at_jst": self.day + "T09:54:01+09:00",
+               "practical_bets": ["1-3-2"]}
+        self.feed = {
+            "operational_date_jst": self.day, "stage": "PREDEADLINE",
+            "status": "PASS", "source": {"github_sha": "b" * 40},
+            "daily_runtime": d.feed_binding(self.authority, "PREDEADLINE"),
+            "races": [{"key": self.race, "formal_status": "FORMAL",
+                       "deadline_jst": self.day + "T10:00:00+09:00",
+                       "predeadline": live,
+                       "abeken_shadow": {"v53": {"formal_use": True,
+                                                "live": v53}}}],
+        }
+        self.first_at = delivery.datetime.fromisoformat(
+            self.day + "T09:54:30+09:00")
+        self.root = d.day_root(self.state, self.day)
+        self.root.mkdir(parents=True)
+        (self.root / "authority.json").write_bytes(d.canonical(self.authority))
+        self.saved_lock = self.state / "store/snapshots/predeadline/synthetic.json"
+        self.saved_lock.parent.mkdir(parents=True)
+        self.saved_lock.write_bytes(b'{"synthetic_saved_lock":true}\n')
+
+    def saved_receipt(self, readback, payload="e" * 64):
+        raw = hot.compact(readback)
+        receipt = {
+            "schema": "G11_DAILY_SITE_DELIVERY_RECEIPT_V1",
+            "operational_date_jst": self.day, "phase": "PREDEADLINE",
+            "authority_sha256": self.authority["authority_sha256"],
+            "runtime_source_sha": self.authority["runtime_source_sha"],
+            "site_payload_sha256": payload, "site_get_sha256": hot.hash_bytes(raw),
+            "http_success": True, "site_get_readback": "PASS",
+        }
+        receipt["receipt_sha256"] = d.digest(d.canonical(receipt))
+        path = self.root / "delivery/PREDEADLINE" / (payload + ".json")
+        d.immutable(path, d.canonical(receipt) + b"\n")
+        return receipt, raw, path
+
+    def observe(self, *, at=None, readback=None, payload="e" * 64):
+        receipt, raw, path = self.saved_receipt(
+            self.feed if readback is None else readback, payload)
+        result = delivery.remember_first_live_readback(
+            self.state, self.feed, raw, self.authority, receipt, d,
+            self.first_at if at is None else at)
+        return result, path
+
+    def evidence_bytes(self):
+        return {path: path.read_bytes()
+                for path in (self.root / "delivery-first-readback").rglob("*.json")}
+
+    def test_first_observation_and_later_payload_keep_original_engine_times(self):
+        saved_lock = self.saved_lock.read_bytes()
+        first, parent = self.observe()
+        before, parent_bytes = self.evidence_bytes(), parent.read_bytes()
+        self.assertEqual({row["engine"] for row in first}, {"P3", "V53"})
+        p3 = next(row for row in first if row["engine"] == "P3")
+        v53 = next(row for row in first if row["engine"] == "V53")
+        self.assertIsNone(p3["locked_at_jst"])
+        self.assertEqual(p3["lock_time_evidence"], "NOT_AVAILABLE_IN_PUBLIC_LOCK")
+        self.assertEqual(v53["locked_at_jst"], self.day + "T09:54:01+09:00")
+        self.assertTrue(all(row["before_deadline_readback_proved"] for row in first))
+        second, _ = self.observe(
+            at=delivery.datetime.fromisoformat(self.day + "T10:02:00+09:00"),
+            payload="f" * 64)
+        self.assertEqual(second, first)
+        self.assertEqual(self.evidence_bytes(), before)
+        self.assertEqual(parent.read_bytes(), parent_bytes)
+        self.assertEqual(self.saved_lock.read_bytes(), saved_lock)
+
+
+    def test_engine_qualification_is_independent_for_p3_and_v53(self):
+        self.feed["races"][0]["formal_status"] = "EXCLUDED"
+        records, _ = self.observe()
+        self.assertEqual([row["engine"] for row in records], ["V53"])
+        self.assertEqual({path.parent.name for path in self.evidence_bytes()}, {"V53"})
+        self.feed["races"][0]["formal_status"] = "FORMAL"
+        self.feed["races"][0]["abeken_shadow"]["v53"]["formal_use"] = False
+        records, _ = self.observe(payload="f" * 64)
+        self.assertEqual([row["engine"] for row in records], ["P3"])
+        self.assertEqual({path.parent.name for path in self.evidence_bytes()}, {"P3", "V53"})
+
+    def test_late_first_observation_only_leaves_timeliness_unproved(self):
+        records, _ = self.observe(at=delivery.datetime.fromisoformat(
+            self.day + "T10:01:00+09:00"))
+        self.assertTrue(records)
+        for row in records:
+            self.assertFalse(row["before_deadline_readback_proved"])
+            self.assertFalse(row["device_arrival_observed"])
+            self.assertTrue(row["readback_time_is_publication_upper_bound"])
+            self.assertEqual(row["observation"], "FIRST_RECORDED_VERIFIED_SERVER_GET")
+            self.assertNotIn("first_publication_at_jst", row)
+            self.assertNotIn("late_publication_proved", row)
+
+    def test_distinct_saved_snapshot_gets_its_own_record(self):
+        self.observe()
+        original = self.evidence_bytes()
+        self.feed["races"][0]["predeadline"]["snapshot_sha256"] = "1" * 64
+        records, _ = self.observe(payload="2" * 64)
+        self.assertEqual(len(self.evidence_bytes()), 3)
+        self.assertEqual(next(row for row in records if row["engine"] == "P3")[
+            "lock_snapshot_sha256"], "1" * 64)
+        self.assertTrue(all(path.read_bytes() == raw for path, raw in original.items()))
+
+    def test_unmatched_snapshot_or_ticket_cannot_claim_either_engine(self):
+        changed = copy.deepcopy(self.feed)
+        changed["races"][0]["predeadline"]["snapshot_sha256"] = "1" * 64
+        changed["races"][0]["abeken_shadow"]["v53"]["live"]["practical_bets"] = ["6-5-4"]
+        records, _ = self.observe(readback=changed)
+        self.assertEqual(records, [])
+        self.assertEqual(self.evidence_bytes(), {})
+
+    def test_body_hash_and_foreign_authority_reject_without_sidecars(self):
+        receipt, raw, _ = self.saved_receipt(self.feed)
+        with self.assertRaisesRegex(RuntimeError, "FIRST_READBACK_BODY_HASH"):
+            delivery.remember_first_live_readback(
+                self.state, self.feed, raw + b" ", self.authority,
+                receipt, d, self.first_at)
+        changed = copy.deepcopy(self.feed)
+        changed["daily_runtime"]["authority_sha256"] = "0" * 64
+        receipt, raw, _ = self.saved_receipt(changed, "f" * 64)
+        with self.assertRaisesRegex(RuntimeError, "DAILY_SITE_AUTHORITY_MISMATCH"):
+            delivery.remember_first_live_readback(
+                self.state, self.feed, raw, self.authority,
+                receipt, d, self.first_at)
+        self.assertEqual(self.evidence_bytes(), {})
+
+    def test_existing_tampered_sidecar_is_held_without_replacement(self):
+        self.observe()
+        path = next(path for path in self.evidence_bytes() if path.parent.name == "P3")
+        value = json.loads(path.read_bytes())
+        value["first_recorded_readback_at_jst"] = self.day + "T09:53:00+09:00"
+        path.write_bytes(d.canonical(value))
+        before = self.evidence_bytes()
+        with self.assertRaisesRegex(RuntimeError, "FIRST_READBACK_SAVED_BINDING"):
+            self.observe(payload="f" * 64)
+        self.assertEqual(self.evidence_bytes(), before)
+
+    def test_retry_reverifies_original_parent_even_with_a_valid_new_receipt(self):
+        _, parent = self.observe()
+        before = self.evidence_bytes()
+        value = json.loads(parent.read_bytes())
+        value["http_success"] = False
+        parent.write_bytes(d.canonical(value))
+        corrupted = parent.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "FIRST_READBACK_RECEIPT_BINDING"):
+            self.observe(payload="f" * 64)
+        self.assertEqual(self.evidence_bytes(), before)
+        self.assertEqual(parent.read_bytes(), corrupted)
+
+    def test_receipts_join_complete_compact_inventory_without_changing_locks(self):
+        import encrypt_runtime_state_v1 as checkpoint
+        relay = {
+            "OPERATIONAL_DATE_JST": self.day, "MORNING_COMPLETE": True,
+            "CRITICAL": {
+                "SCHEMA": "G11_PREDEADLINE_CRITICAL_CHECKPOINT_V1",
+                "CRITICAL_CHECKPOINT_STATUS": "PASS",
+                "OPERATIONAL_DATE": self.day, "LAST_CRITICAL_RUN_ID": "101",
+                "POST_DEADLINE_GENERATION": 0, "LAST_TIMELY_SOURCE_COUNT": 1,
+                "AUTHORITY_SHA256": self.authority["authority_sha256"],
+                "RUNTIME_SOURCE_SHA": self.authority["runtime_source_sha"],
+            },
+        }
+        (self.state / "relay-state.json").write_bytes(d.canonical(relay))
+        before = checkpoint.snapshot_state(self.state)
+        locks = d.lock_inventory(self.state / "store", self.day, "PREDEADLINE")
+        self.observe()
+        manifest = checkpoint.delta_manifest(
+            self.state, before, "g11-state-v4-published-" + self.day + "-100",
+            "9" * 64)
+        paths = {path.relative_to(self.state).as_posix() for path in self.evidence_bytes()}
+        self.assertEqual(len(paths), 2)
+        self.assertTrue(paths <= set(manifest["changed"]))
+        self.assertTrue(paths <= set(manifest["target"]["files"]))
+        self.assertEqual(d.lock_inventory(
+            self.state / "store", self.day, "PREDEADLINE"), locks)
+        for name in locks:
+            self.assertEqual(before["files"]["store/" + name],
+                             manifest["target"]["files"]["store/" + name])

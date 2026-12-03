@@ -10,7 +10,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
@@ -587,6 +587,174 @@ def send_morning(feed_path, feed, authority, origin, token):
         return ack, headers, raw
 
 
+def remember_first_live_readback(state, incoming, raw, authority, receipt,
+                                implementation, verified_at):
+    """Record the first retained verified GET, never an inferred publish time."""
+    import hot_delta_transport_v1 as transport
+
+    day = incoming["operational_date_jst"]
+    root = implementation.day_root(state, day)
+    require(verified_at.utcoffset() == timedelta(hours=9),
+            "FIRST_READBACK_TIMEZONE")
+    identity(incoming, authority, "PREDEADLINE")
+    readback = json.loads(raw)
+    identity(readback, authority, "PREDEADLINE")
+
+    def timestamp(value):
+        require(isinstance(value, str), "FIRST_READBACK_TIMESTAMP")
+        result = datetime.fromisoformat(value)
+        require(result.utcoffset() == timedelta(hours=9),
+                "FIRST_READBACK_TIMEZONE")
+        return result
+
+    def digest(value):
+        return implementation.digest(implementation.canonical(value))
+
+    def checked_receipt(payload_sha, expected_sha, get_sha):
+        require(all(re.fullmatch(r"[0-9a-f]{64}", str(value or ""))
+                    for value in (payload_sha, expected_sha, get_sha)),
+                "FIRST_READBACK_RECEIPT_HASH")
+        path = root / "delivery/PREDEADLINE" / (payload_sha + ".json")
+        require(path.is_file() and not path.is_symlink()
+                and path.stat().st_size <= 32000,
+                "FIRST_READBACK_RECEIPT_FILE")
+        saved = implementation.json_file(path)
+        unsigned = dict(saved)
+        supplied = unsigned.pop("receipt_sha256", None)
+        require(supplied == expected_sha == digest(unsigned)
+                and saved.get("schema") == "G11_DAILY_SITE_DELIVERY_RECEIPT_V1"
+                and saved.get("operational_date_jst") == day
+                and saved.get("phase") == "PREDEADLINE"
+                and saved.get("authority_sha256") == authority["authority_sha256"]
+                and saved.get("runtime_source_sha") == authority["runtime_source_sha"]
+                and saved.get("site_payload_sha256") == payload_sha
+                and saved.get("site_get_sha256") == get_sha
+                and saved.get("http_success") is True
+                and saved.get("site_get_readback") == "PASS",
+                "FIRST_READBACK_RECEIPT_BINDING")
+        return saved
+
+    require(hot.hash_bytes(raw) == receipt.get("site_get_sha256"),
+            "FIRST_READBACK_BODY_HASH")
+    require(checked_receipt(receipt.get("site_payload_sha256"),
+                            receipt.get("receipt_sha256"),
+                            receipt.get("site_get_sha256")) == receipt,
+            "FIRST_READBACK_CURRENT_RECEIPT")
+
+    def views(row):
+        result = {}
+        p3 = row.get("predeadline")
+        if (row.get("formal_status") == "FORMAL"
+                and isinstance(p3, dict) and p3.get("status") == "READY"):
+            result["P3"] = transport.project("predeadline", p3)
+        shadow = row.get("abeken_shadow")
+        v53 = shadow.get("v53") if isinstance(shadow, dict) else None
+        if (isinstance(v53, dict) and v53.get("formal_use") is True
+                and isinstance(v53.get("live"), dict)):
+            result["V53"] = v53["live"]
+        return result
+
+    actual_rows = {}
+    for row in readback["races"]:
+        require(row["key"] not in actual_rows, "FIRST_READBACK_DUPLICATE_RACE")
+        actual_rows[row["key"]] = row
+    results, seen = [], set()
+    created = 0
+    for row in incoming["races"]:
+        race = row["key"]
+        require(race not in seen and re.fullmatch(
+            re.escape(day.replace("-", "")) + r"-\d{2}-(?:0[1-9]|1[0-2])",
+            race), "FIRST_READBACK_RACE")
+        seen.add(race)
+        actual = actual_rows.get(race)
+        if (not isinstance(actual, dict)
+                or actual.get("deadline_jst") != row.get("deadline_jst")):
+            continue
+        candidates = views(row)
+        if not candidates:
+            continue
+        deadline = timestamp(row["deadline_jst"])
+        require(deadline.date().isoformat() == day, "FIRST_READBACK_DAY")
+        actual_views = views(actual)
+        for engine, view in candidates.items():
+            snapshot = view.get("snapshot_sha256")
+            observed = actual_views.get(engine)
+            if (not re.fullmatch(r"[0-9a-f]{64}", str(snapshot or ""))
+                    or not isinstance(observed, dict)
+                    or observed.get("snapshot_sha256") != snapshot
+                    or not transport.includes(observed, view)):
+                continue
+            captured = view.get("captured_at_jst")
+            capture_time = timestamp(captured)
+            require(capture_time.date().isoformat() == day
+                    and capture_time < deadline and capture_time <= verified_at,
+                    "FIRST_READBACK_CAPTURE_TIME")
+            locked = view.get("locked_at_jst") if engine == "V53" else None
+            if engine == "V53":
+                lock_time = timestamp(locked)
+                require(capture_time <= lock_time < deadline
+                        and lock_time <= verified_at, "FIRST_READBACK_LOCK_TIME")
+            stable = {
+                "schema": "G11_FIRST_RECORDED_LIVE_READBACK_V1",
+                "operational_date_jst": day, "race_key": race, "engine": engine,
+                "lock_snapshot_sha256": snapshot,
+                "authority_sha256": authority["authority_sha256"],
+                "runtime_source_sha": authority["runtime_source_sha"],
+                "deadline_jst": deadline.isoformat(),
+                "captured_at_jst": captured, "locked_at_jst": locked,
+                "lock_time_evidence": ("abeken_shadow.v53.live.locked_at_jst"
+                    if locked is not None else "NOT_AVAILABLE_IN_PUBLIC_LOCK"),
+                "observation": "FIRST_RECORDED_VERIFIED_SERVER_GET",
+                "readback_time_is_publication_upper_bound": True,
+                "device_arrival_observed": False,
+            }
+            target = root / "delivery-first-readback" / engine / (
+                race + "-" + snapshot + ".json")
+            if target.exists() or target.is_symlink():
+                require(target.is_file() and not target.is_symlink()
+                        and target.stat().st_size <= 32000,
+                        "FIRST_READBACK_SAVED_FILE")
+                existing = implementation.json_file(target)
+                unsigned = dict(existing)
+                supplied = unsigned.pop("evidence_sha256", None)
+                require(supplied == digest(unsigned)
+                        and all(existing.get(k) == value
+                                for k, value in stable.items()),
+                        "FIRST_READBACK_SAVED_BINDING")
+                first_at = timestamp(existing.get("first_recorded_readback_at_jst"))
+                require(capture_time <= first_at <= verified_at
+                        and (locked is None or timestamp(locked) <= first_at)
+                        and existing.get("before_deadline_readback_proved")
+                            is (first_at < deadline)
+                        and re.fullmatch(r"[0-9a-f]{64}",
+                            str(existing.get("projection_sha256", ""))),
+                        "FIRST_READBACK_SAVED_TIME")
+                checked_receipt(existing.get("site_payload_sha256"),
+                                existing.get("delivery_receipt_sha256"),
+                                existing.get("site_get_sha256"))
+                results.append(existing)
+                continue
+            value = {
+                **stable, "first_recorded_readback_at_jst": verified_at.isoformat(),
+                "before_deadline_readback_proved": verified_at < deadline,
+                "delivery_receipt_sha256": receipt["receipt_sha256"],
+                "site_payload_sha256": receipt["site_payload_sha256"],
+                "site_get_sha256": receipt["site_get_sha256"],
+                "projection_sha256": digest(view),
+            }
+            value["evidence_sha256"] = digest(value)
+            implementation.immutable(target, implementation.canonical(value) + b"\n")
+            results.append(value)
+            created += 1
+    print("G11_FIRST_LIVE_READBACK=" + json.dumps({
+        "status": "PASS" if results else "NO_MATCHING_LOCKS",
+        "records": len(results), "created": created,
+        "scope": "P3_V53_VERIFIED_SERVER_READBACK",
+        "official_requests": 0, "lock_mutations": 0,
+    }, sort_keys=True), flush=True)
+    return results
+
+
 def deliver(state: Path, feed_path: Path, origin: str, *, attempts=MAX_ATTEMPTS, pause=time.sleep,
             include_optional_inputs=True, critical_sequence_offset=0):
     if n13_transport_only():
@@ -667,6 +835,7 @@ def deliver(state: Path, feed_path: Path, origin: str, *, attempts=MAX_ATTEMPTS,
                             and json.loads(raw) == readback, 'DAILY_REUSED_READBACK_HASH_MISMATCH')
                 identity(readback, authority, "PREDEADLINE")
                 ack = {"payload_sha256": headers["x-g11-source-feed-sha256"]}
+                readback_verified_at = datetime.now(timezone(timedelta(hours=9)))
             else:
                 raise RuntimeError("DAILY_DELIVERY_PHASE")
             break
@@ -715,6 +884,15 @@ def deliver(state: Path, feed_path: Path, origin: str, *, attempts=MAX_ATTEMPTS,
         target = implementation.day_root(state, day) / "delivery" / phase / (ack["payload_sha256"] + ".json")
     receipt["receipt_sha256"] = implementation.digest(implementation.canonical(receipt))
     implementation.immutable(target, implementation.canonical(receipt) + b"\n")
+    if phase == "PREDEADLINE":
+        try:
+            remember_first_live_readback(state, feed, raw, authority, receipt,
+                                        implementation, readback_verified_at)
+        except Exception as exc:
+            reason = str(exc)
+            if not re.fullmatch(r"FIRST_READBACK_[A-Z_]+", reason):
+                reason = "FIRST_READBACK_EVIDENCE_UNAVAILABLE"
+            print("G11_FIRST_LIVE_READBACK=HELD:" + reason, flush=True)
     if checkpoint and day >= '2026-11-12' and not n13_transport_only():
         record_official_scope(state,day,feed,implementation)
     # Optional saved-input evidence only, after canonical delivery/readback.
