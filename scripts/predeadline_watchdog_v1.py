@@ -11,6 +11,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from pathlib import Path
+from morning_start_v1 import EFFECTIVE_DATE, MORNING_START, before_morning_start
 
 JST = timezone(timedelta(hours=9))
 MAX_AGE = timedelta(minutes=6)
@@ -45,6 +46,13 @@ def runner_retry_decision(run: dict, jobs: list[dict], annotations: list[dict],
         return "STALE_RUN"
     if run["path"].endswith("g11-free-runner.yml"):
         if not (2 <= created.hour < 8 and 2 <= now.hour < 8) or (now.hour == 7 and now.minute >= 45):
+            return "MORNING_WINDOW_CLOSED"
+        # Early explicit NIGHT work may still be settling the previous day.
+        # Scheduled runs are routed by the wall clock and could start MORNING.
+        explicit_other_phase = run.get("event") == "workflow_dispatch" and str(
+            run.get("display_title", "")).startswith(("LIVE-night-", "LIVE-predeadline-",
+                "LIVE-dry-run-", "LIVE-same-day-rescue-", "LIVE-repair-"))
+        if not explicit_other_phase and (before_morning_start(created) or before_morning_start(now)):
             return "MORNING_WINDOW_CLOSED"
     return "RETRY_ALLOCATION"
 
@@ -85,7 +93,8 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
 
 def morning_watchdog_decision(feed: dict, runs: list[dict], now: datetime) -> str:
     day = now.date().isoformat()
-    if not (2 <= now.hour < 8) or (now.hour == 2 and now.minute < 15) or (now.hour == 7 and now.minute >= 35):
+    if (before_morning_start(now) or not (2 <= now.hour < 8)
+            or (now.hour == 2 and now.minute < 15) or (now.hour == 7 and now.minute >= 35)):
         return "OUTSIDE_MORNING_WINDOW"
     if any(run.get("status") in ACTIVE for run in runs):
         return "ACTIVE_RUNTIME"
@@ -93,9 +102,12 @@ def morning_watchdog_decision(feed: dict, runs: list[dict], now: datetime) -> st
             and feed.get("stage") in {"MORNING", "PREDEADLINE"}
             and isinstance(feed.get("daily_runtime"), dict)):
         return "MORNING_ALREADY_PUBLISHED"
+    retry_start = now.replace(hour=2, minute=0, second=0, microsecond=0)
+    if now.date() >= EFFECTIVE_DATE:
+        retry_start = datetime.combine(now.date(), MORNING_START, JST)
+    since = retry_start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     attempts = [run for run in runs if run.get("event") == "workflow_dispatch"
-                and str(run.get("created_at", "")) >= (now.replace(hour=2, minute=0, second=0, microsecond=0)
-                                                        .astimezone(timezone.utc).isoformat().replace("+00:00", "Z"))]
+                and str(run.get("created_at", "")) >= since]
     if len(attempts) >= 3:
         return "MORNING_RETRY_LIMIT"
     return "DISPATCH_MORNING"
@@ -133,17 +145,16 @@ def morning_predeadline_handoff_decision(feed: dict, runs: list[dict], jobs_for_
 
 
 def recover_morning(now: datetime, token: str, repository: str, origin: str) -> None:
+    if before_morning_start(now):
+        print("G11_MORNING_WATCHDOG=OUTSIDE_MORNING_WINDOW")
+        return
     day = now.date().isoformat()
     base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
-    try:
-        feed = _get(f"{origin}/api/g11-feed?date={day}")
-    except HTTPError as exc:
-        if exc.code != 404:
-            raise
-        feed = {}
+    feed = day_feed(origin, day)
     runs = _get(base + "/runs?per_page=100", token)["workflow_runs"]
     decision = morning_watchdog_decision(feed, runs, now)
     if decision == "DISPATCH_MORNING":
+        feed = day_feed(origin, day)
         runs = _get(base + "/runs?per_page=100", token)["workflow_runs"]
         decision = morning_watchdog_decision(feed, runs, now)
         if decision == "DISPATCH_MORNING":

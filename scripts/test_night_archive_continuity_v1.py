@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -20,6 +21,36 @@ def ledger(rejections):
     return SimpleNamespace(_manifest=lambda:{'OPERATIONAL_DATE_JST':DAY},events=lambda:events)
 
 class TestContinuity(unittest.TestCase):
+    def test_0230_wake_only_checks_yesterdays_night(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github' / 'workflows'
+                    / 'g11-explicit-night-dispatcher.yml').read_text()
+        self.assertIn('- cron: "30 17 * * *"', workflow)
+        self.assertIn("      - name: Recover incomplete NIGHT after the last-race starter\n"
+                      "        if: github.event.schedule != '30 17 * * *'", workflow)
+        self.assertIn('OPERATIONAL_DATE="$(date +%F)" python3 scripts/previous_night_dispatch_v1.py',
+                      workflow)
+
+        now = datetime(2026, 12, 4, 2, 30, tzinfo=JST)
+        day = '2026-12-03'
+        site = Mock(return_value={'operational_date_jst': day, 'stage': 'PREDEADLINE',
+                                  'status': 'PASS', 'counts': {'races': 1},
+                                  'races': [{'key': '20261203-23-01'}]})
+        client = Mock()
+        client.request.return_value = {'workflow_runs': [], 'total_count': 0}
+        self.assertEqual(reconcile(now, '2026-12-04', '10', site, client), 'DISPATCHED_' + day)
+        site.assert_called_once_with(day)
+        posts = [call for call in client.request.call_args_list if call.args[0] == 'POST']
+        self.assertEqual([call.args[2] for call in posts],
+                         [{'ref': 'main', 'inputs': {'phase': 'night', 'operational_date': day}}])
+
+        site.reset_mock()
+        client.reset_mock()
+        for hour in (6, 22):
+            self.assertEqual(reconcile(now.replace(hour=hour), '2026-12-04', '10', site, client),
+                             'OUTSIDE_MORNING_WINDOW')
+        site.assert_not_called()
+        client.request.assert_not_called()
+
     def test_only_unaffected_official_archive_is_admitted(self):
         live=[(LIVE,'beforeinfo-1','HTTP_403')]*2
         self.assertTrue(separate_result_host(ledger(live),SID,URL,archive_url))

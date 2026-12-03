@@ -41,15 +41,14 @@ def audit_public() -> dict[str, object]:
 
     # MORNING scheduler and resolver must stay coupled exactly.
     morning_crons = (
-        'cron: "15-55/5 17 * * *"',
-        'cron: "*/5 18-21 * * *"',
+        'cron: "20-55/5 21 * * *"',
         'cron: "0-5/5 22 * * *"',
     )
     for cron in morning_crons:
         require_text(free, cron, f"MORNING_CRON_MISSING:{cron}")
     require_text(
         free,
-        '"15-55/5 17 * * *"|"*/5 18-21 * * *"|"0-5/5 22 * * *")',
+        '"20-55/5 21 * * *"|"0-5/5 22 * * *"|"15-55/5 17 * * *"|"*/5 18-21 * * *")',
         "MORNING_RESOLVER_SET",
     )
     require_text(free, 'phase="morning"', "MORNING_RESOLVER_PHASE")

@@ -247,11 +247,40 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(morning_watchdog_decision(today, [], now), "DISPATCH_MORNING")
         self.assertEqual(morning_watchdog_decision({}, [{"status": "in_progress"}], now), "ACTIVE_RUNTIME")
 
+    def test_december_floor_preserves_night_and_ignores_early_morning_allocation(self):
+        run, jobs, annotations = self.allocation_case()
+        run.update(created_at="2026-12-03T21:17:00Z", event="schedule")
+        for now in ("06:19:59", "06:20:00"):
+            self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T" + now + "+09:00"),
+                             "MORNING_WINDOW_CLOSED")
+        run.update(event="workflow_dispatch", display_title="LIVE-night-2026-12-03")
+        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T06:19:59+09:00"),
+                         "RETRY_ALLOCATION")
+        run.update(created_at="2026-12-03T21:20:00Z", display_title="LIVE-morning-2026-12-04")
+        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T06:22:00+09:00"),
+                         "RETRY_ALLOCATION")
+
     def test_morning_retry_limit_and_closed_window(self):
         now = datetime.fromisoformat("2026-10-06T05:46:00+09:00")
         runs = [{"event": "workflow_dispatch", "created_at": "2026-10-05T20:00:00Z", "status": "completed"}] * 3
         self.assertEqual(morning_watchdog_decision({}, runs, now), "MORNING_RETRY_LIMIT")
         self.assertEqual(morning_watchdog_decision({}, [], datetime.fromisoformat("2026-10-06T08:00:00+09:00")), "OUTSIDE_MORNING_WINDOW")
+
+    def test_deferred_morning_uses_bounded_retry_window_from_december_4(self):
+        def at(clock):
+            return datetime.fromisoformat("2026-12-04T" + clock + "+09:00")
+
+        before = [{"event": "workflow_dispatch", "created_at": "2026-12-03T20:00:00Z"}] * 3
+        current = [{"event": "workflow_dispatch", "created_at": "2026-12-03T21:20:00Z"}] * 3
+        self.assertEqual(morning_watchdog_decision({}, [], at("06:19:59")), "OUTSIDE_MORNING_WINDOW")
+        self.assertEqual(morning_watchdog_decision({}, before, at("06:20:00")), "DISPATCH_MORNING")
+        self.assertEqual(morning_watchdog_decision({}, current, at("06:22:00")), "MORNING_RETRY_LIMIT")
+        self.assertEqual(morning_watchdog_decision({}, [], at("07:35:00")), "OUTSIDE_MORNING_WINDOW")
+        with mock.patch("predeadline_watchdog_v1._get") as get, mock.patch("predeadline_watchdog_v1._post") as post:
+            from predeadline_watchdog_v1 import recover_morning
+            recover_morning(at("06:19:59"), "token", REPOSITORY, "https://example.invalid")
+            get.assert_not_called()
+            post.assert_not_called()
 
     def test_verified_last_race_and_missing_scheduler(self):
         self.assertEqual(_last_deadline(feed(), DAY).hour, 22)
@@ -308,7 +337,7 @@ class MorningPredeadlineHandoffTests(unittest.TestCase):
         import copy
         feeds = list(feeds or [self.feed, self.feed])
         run_reads = list(run_reads or [[], []])
-        original = copy.deepcopy(feeds)
+        original = copy.deepcopy(self.feed)
         def get(url, token=None):
             if "/api/g11-feed?date=" in url:
                 return feeds.pop(0)
@@ -326,7 +355,7 @@ class MorningPredeadlineHandoffTests(unittest.TestCase):
             else:
                 main(at or self.now)
             calls = post.call_args_list
-        self.assertEqual(self.feed, original[0])
+        self.assertEqual(self.feed, original)
         return calls
 
     def test_observed_0631_gap_seeds_existing_predeadline_once(self):
@@ -413,6 +442,9 @@ class MorningPredeadlineHandoffTests(unittest.TestCase):
         changed["stage"] = "NIGHT"
         self.assertEqual(self.exercise(feeds=[self.feed, changed]), [])
 
+    def test_morning_accepted_during_watchdog_inspection_blocks_second_launch(self):
+        self.assertEqual(self.exercise(feeds=[{}, self.feed]), [])
+
     def test_ambiguous_post_failure_is_never_retried(self):
         self.assertEqual(len(self.exercise(post_error=TimeoutError("dispatch response unavailable"))), 1)
 
@@ -431,7 +463,7 @@ class MorningPredeadlineHandoffTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {
             "GH_TOKEN": "test", "GITHUB_REPOSITORY": "tatsuuut/-g11-official-data-relay",
             "G11_APP_ORIGIN": "https://example.invalid", "GITHUB_EVENT_NAME": "schedule"
-        }), mock.patch("predeadline_watchdog_v1._get", side_effect=[{}, {"workflow_runs": []}, {"workflow_runs": []}]), \
+        }), mock.patch("predeadline_watchdog_v1._get", side_effect=[{}, {"workflow_runs": []}, {}, {"workflow_runs": []}]), \
              mock.patch("predeadline_watchdog_v1._post") as post:
             main(self.now)
             self.assertEqual(post.call_count, 1)
@@ -869,6 +901,7 @@ date() {
     +%H) printf '%s' "$TEST_HOUR" ;;
     +%M) printf '24' ;;
     +%H%M) printf '%02d24' "$TEST_HOUR" ;;
+    +%FT%T) printf '2026-10-24T%02d:24:00' "$TEST_HOUR" ;;
     *yesterday*) printf '2026-10-23' ;;
     *) printf '2026-10-24' ;;
   esac

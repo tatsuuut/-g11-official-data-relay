@@ -11,10 +11,9 @@ on:
     workflows: ["runtime sync", "runtime completion dispatch"]
     types: [completed]
   schedule:
-    # Independent MORNING recovery while the normal authority window is open.
-    - cron: "17-57/10 17 * * *"
-    - cron: "7-57/10 18-21 * * *"
-    - cron: "7,17,27 22 * * *"
+    # Independent MORNING recovery at 06:22–07:32 JST.
+    - cron: "22-52/10 21 * * *"
+    - cron: "2-32/10 22 * * *"
     # 08:00-22:55 JST. The accepted MORNING last-race deadline is the stop gate.
     - cron: "0-55/5 23,0-13 * * *"
   workflow_dispatch:
