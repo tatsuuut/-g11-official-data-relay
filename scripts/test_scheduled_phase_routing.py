@@ -93,6 +93,15 @@ class ScheduledPhaseRoutingTests(unittest.TestCase):
         self.assertNotIn("15-55/5 17 * * *", crons)
         self.assertNotIn("*/5 18-21 * * *", crons)
 
+    def test_schedule_only_validation_push_cannot_start_live_operations(self):
+        self.assert_route("2026-12-03T10:00:00+09:00", "dry-run", "2026-12-03",
+                          event="push", commit="[daily-runtime-freeze] schedule only")
+        watchdog = (WORKFLOW.parent / "g11-predeadline-critical-watchdog.yml").read_text()
+        inspect = watchdog.split("  inspect:", 1)[1].split("    concurrency:", 1)[0]
+        arm = watchdog.split("  arm-first-race:", 1)[1].split("    concurrency:", 1)[0]
+        self.assertIn("!(github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]'))", inspect)
+        self.assertIn("!(github.event.workflow_run.event == 'push' && contains(github.event.workflow_run.head_commit.message, '[daily-runtime-freeze]'))", arm)
+
     def test_current_morning_window_wins_over_every_recognized_cron(self):
         for clock in ("02:15:00", "07:59:59"):
             for cron in MORNING_CRONS + DAY_CRONS:
