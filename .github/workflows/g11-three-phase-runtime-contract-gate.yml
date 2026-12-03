@@ -976,6 +976,12 @@ jobs:
           done
           python3 -m unittest discover -s ../scripts -p test_predeadline_race_isolation_v1.py -q
 
+      - name: Verify sealed NIGHT confidence readback without fitting or publication
+        env:
+          PYTHONPATH: .g11-private:scripts
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest -v test_verify_m1_night_readback_v1
+
       - name: Verify isolated continuation and delivery guards
         env:
           G11_PRIVATE_INTEGRATION_TESTS: "true"
