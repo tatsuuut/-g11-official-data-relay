@@ -421,6 +421,22 @@ class CompleteDeltaTests(unittest.TestCase):
             for member,raw in items:
                 member.size=len(raw);output.addfile(member,io.BytesIO(raw))
 
+    def test_alternate_only_preserves_full_fallback_without_scanning_base_cipher(self):
+        from contextlib import chdir
+        self.state['CRITICAL'].update(LAST_TIMELY_SOURCE_COUNT=0, LAST_TIMELY_V53_COUNT=3)
+        (self.target / 'relay-state.json').write_text(json.dumps(self.state))
+        with chdir(self.root):
+            output = Path('.relay-output')
+            output.mkdir()
+            (output / 'base-inventory.json').write_text(json.dumps({'schema': archive.DELTA_SCHEMA, 'inventory': self.before}))
+            cipher, ready = archive.compact_paths('critical')
+            cipher.touch()
+            ready.touch()
+            with patch.object(archive, 'file_sha', side_effect=AssertionError('unexpected digest scan')):
+                archive.prepare_compact_checkpoint(self.target, self.cipher, self.base_key, secret=b'unused')
+            self.assertFalse(cipher.exists())
+            self.assertFalse(ready.exists())
+
     def test_exact_reconstruction_preserves_all_history_models_empty_directories_modes_and_sources(self):
         source_before=archive.snapshot_state(self.target);dest=self.restored()
         self.assertNotIn('models/static.bin',self.manifest['changed'])

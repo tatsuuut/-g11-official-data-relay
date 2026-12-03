@@ -437,12 +437,17 @@ def prepare_compact_checkpoint(root, base_cipher, base_key, *, secret, capture_s
     encrypted, ready = compact_paths(capture_stage)
     encrypted.unlink(missing_ok=True); ready.unlink(missing_ok=True)
     try:
+        state = json.loads((Path(root) / 'relay-state.json').read_bytes())
+        # This is already a mandatory delta_manifest gate. Decide the known
+        # full-only case before scanning the previous multi-GB ciphertext.
+        if state.get('CRITICAL', {}).get('LAST_TIMELY_SOURCE_COUNT') == 0:
+            print('G11_COMPACT_CHECKPOINT=FULL_FALLBACK REASON=NO_NEW_PRIMARY_INPUT', flush=True)
+            return
         saved = json.loads((folder / 'base-inventory.json').read_bytes())
         require(saved.get('schema') == DELTA_SCHEMA, 'BASE_INDEX_SCHEMA')
         require(Path(base_cipher).is_file(), 'BASE_CIPHER_MISSING')
         prior = {}
         if capture_stage == 'warm':
-            state = json.loads((Path(root) / 'relay-state.json').read_bytes())
             first, first_sha = authenticated_first_manifest(secret, day=state['OPERATIONAL_DATE_JST'],
                 run_id=state['CRITICAL']['LAST_CRITICAL_RUN_ID'])
             require(first['base_key'] == base_key and first['base'] == saved['inventory'], 'FIRST_BASE')

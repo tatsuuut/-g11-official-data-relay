@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import ast
 import importlib
+import inspect
+import textwrap
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,6 +40,98 @@ def fixture():
     store = NS(ledger=NS(state=lambda:deepcopy(state),events=lambda:deepcopy(events)),
                load_verified_snapshot=lambda *_:{'SNAPSHOT':{'PAYLOAD':morning}})
     return store,state,events,morning,now
+
+
+class IdleFallbackTests(unittest.TestCase):
+    def run_case(self, *, closer=False, captured=False, changed=False, late=False):
+        day, key = '2026-12-03', '20261203-17-02'
+        t = datetime.fromisoformat(day+'T10:32:28+09:00')
+        due, release = t + timedelta(seconds=32), t + timedelta(hours=2)
+        sid = 'beforeinfo-'+key
+        events = [{'TYPE':'REQUEST_STARTED','AT_JST':t.isoformat(),
+                   'PAYLOAD':{'REQUEST_ID':'a','SOURCE_ID':sid,'HOST':adapter.NATIONAL}},
+                  {'TYPE':'OUTCOME_RECORDED','AT_JST':t.isoformat(),'PAYLOAD':{
+                      'REQUEST_ID':'a','HTTP_STATUS':403,'OUTCOME':'HTTP_403'}}]
+        state = {'STOPPED':False,'ACTIVE_REQUEST':None,'REQUEST_POLICY':'G11_LIVE_REFUSAL_RECOVERY_V1',
+                 'PAUSE_UNTIL':{adapter.NATIONAL:release},
+                 'PAUSE_STARTED_AT_JST':{adapter.NATIONAL:t.isoformat()}}
+        task = {'KIND':'BEFOREINFO','SOURCE_ID':sid,'RACE_KEY':key,'DUE_AT_JST':due.isoformat(),
+                'MUST_FINISH_BEFORE_JST':(due+timedelta(minutes=7)).isoformat()}
+        plan = [task]
+        if closer:
+            other = '20261203-21-05'
+            plan.append(dict(task, RACE_KEY=other, SOURCE_ID='beforeinfo-'+other,
+                             DUE_AT_JST=(due-timedelta(minutes=6)).isoformat(),
+                             MUST_FINISH_BEFORE_JST=(due+timedelta(minutes=1)).isoformat()))
+        morning = {'SNAPSHOT_SHA256':'b'*64, 'SNAPSHOT':{'PAYLOAD':{
+            'OPERATIONAL_DATE_JST':day,'PREDEADLINE_PLAN':plan}}}
+        prior = {'LIVE_SOURCE_FAILOVER':{'STATUS':'NO_FAILED_OPEN_INPUTS','FAILED_INPUTS':[],
+                 'SKIPPED':[],'ELIGIBLE_ODDS3T':[],'ELIGIBLE_BEFOREINFO':[],'MARKET_ATTEMPT_LIMIT':1}}
+        with TemporaryDirectory() as folder:
+            owner = Path(folder)/'daily-runtime'/day/'authority.json'
+            owner.parent.mkdir(parents=True)
+            owner.write_text(json.dumps({'immutable':True,'operational_date_jst':day,'authority_sha256':'a'*64}))
+            store = NS(root=Path(folder)/'store',ledger=NS(state=lambda:state, events=lambda:events),
+                       load_verified_snapshot=lambda *_:morning)
+            now, waits, calls = [t], [], []
+            def sleep(seconds):
+                waits.append(seconds)
+                now[0] += timedelta(seconds=seconds + (100 if late else 0))
+                if changed:
+                    state['STOPPED'] = True
+            runner = NS(store=store, client=NS(clock=lambda:now[0]), sleeper=sleep,
+                        _formal_prediction_scope=lambda *a,**kw:(None,[r['RACE_KEY'] for r in plan],None))
+            def original(runner, acquisition):
+                calls.append(now[0])
+                return {'selected':'T-7'}
+            digest = sha256(textwrap.dedent(inspect.getsource(original)).encode()).hexdigest()
+            with patch.dict(adapter.FUNCTIONS, {'live_source_failover_v1':('capture',digest,1)}):
+                result = adapter.wait_for_idle_fallback(runner, day, {'ACQUIRED':[sid] if captured else []},original,prior)
+            return waits, calls, result is prior
+
+    def test_one_open_slot_after_103228_without_primary_request(self):
+        waits,calls,prior = self.run_case()
+        self.assertEqual(waits,[32])
+        self.assertEqual(calls,[datetime.fromisoformat('2026-12-03T10:33:00+09:00')])
+        self.assertFalse(prior)
+
+    def test_prior_open_race_new_inputs_or_changed_wake_never_admit(self):
+        for param in ('closer','captured','changed','late'):
+            with self.subTest(param=param):
+                waits,calls,prior = self.run_case(**{param:True})
+                self.assertEqual(waits,[] if param in ('closer','captured') else [32])
+                self.assertEqual(calls,[])
+                self.assertTrue(prior)
+
+
+class HoldEvidenceTests(unittest.TestCase):
+    def test_local_receipt_and_current_host_hold_are_required_for_success_spacing(self):
+        now = datetime.fromisoformat(DAY + 'T10:00:15+09:00')
+        start = now - timedelta(seconds=15)
+        end = start + timedelta(seconds=90)
+        digest = 'a' * 64
+        source = 'odds3t-boatcast-' + KEY + '-' + digest
+        receipt = {'HOST': adapter.BOATCAST, 'SOURCE_ID': source,
+                   'SHA256': digest, 'STATUS': 'HTTP_200_BYTE_EXACT_READBACK',
+                   'CAPTURED_AT_JST': start.isoformat()}
+        with TemporaryDirectory() as folder:
+            store = NS(root=Path(folder), response_receipt=lambda sid: receipt)
+            path = store.root/'g11/published-preview-state'/adapter.BOATCAST/'host.json'
+            path.parent.mkdir(parents=True)
+            state = {'host': adapter.BOATCAST, 'source': source, 'race': KEY,
+                     'started': start.isoformat(), 'finished': start.isoformat(), 'next': end.isoformat()}
+            def observed(status):
+                path.write_text(json.dumps(dict(state, status=status)))
+                return adapter.market_hold_observation(store, adapter.BOATCAST, now)
+            self.assertEqual(observed(200), {'host_hold_until_jst': end.isoformat(),
+                                              'reason':'VERIFIED_200_SPACING'})
+            receipt['SHA256'] = 'b' * 64
+            self.assertEqual(observed(200)['reason'], 'UNKNOWN_HOLD')
+            self.assertEqual(observed(403)['reason'], 'RECORDED_HTTP_403')
+            self.assertEqual(observed(429)['reason'], 'RECORDED_HTTP_429')
+            state['next'] = now.isoformat()
+            with self.assertRaisesRegex(ValueError, 'HOLD_WINDOW'):
+                observed(200)
 
 
 class ScopeTests(unittest.TestCase):

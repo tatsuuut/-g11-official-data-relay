@@ -12,6 +12,7 @@ from hashlib import sha256
 import importlib
 import inspect
 import json
+import re
 import textwrap
 import types
 from urllib.parse import urlsplit
@@ -173,6 +174,145 @@ def _wait_for_packet(runner, result, modules, proof):
         break
 
 
+def idle_fallback_boundary(runner, day, acquisition, now):
+    """Return the first native alternate slot, only while no live race needs delivery."""
+    store = runner.store
+    ledger = store.ledger.state()
+    if (now.utcoffset() != timedelta(hours=9) or now.date().isoformat() != day
+            or ledger.get('STOPPED') is not False or ledger.get('ACTIVE_REQUEST') is not None
+            or acquisition.get('ACQUIRED') != []):
+        return None
+    release = ledger['PAUSE_UNTIL'].get(NATIONAL)
+    if not release or release <= now or ledger.get('REQUEST_POLICY') != 'G11_LIVE_REFUSAL_RECOVERY_V1':
+        return None
+    # Use only a same-day, recorded BEFOREINFO rejection; do not transfer this
+    # scheduling choice to an unproven, global or unrelated source hold.
+    at, request, outcome = recorded_incident(store.ledger, day, now, ledger['PAUSE_STARTED_AT_JST'][NATIONAL])
+    if (request['HOST'] != NATIONAL or outcome.get('HTTP_STATUS') != 403
+            or outcome.get('OUTCOME') != 'HTTP_403'
+            or not request['SOURCE_ID'].startswith('beforeinfo-' + day.replace('-', '') + '-')):
+        return None
+    verified = store.load_verified_snapshot('morning', 'official-day-input')
+    morning = verified['SNAPSHOT']['PAYLOAD']
+    require(morning['OPERATIONAL_DATE_JST'] == day, 'IDLE_MORNING_DAY')
+    _, eligible, _ = runner._formal_prediction_scope(verified, failure_prefix='LIVE_FAILOVER_SCOPE')
+    authority = (store.root.parent/'daily-runtime'/day/'authority.json').read_bytes()
+    owner = json.loads(authority)
+    require(owner['immutable'] is True and owner['operational_date_jst'] == day
+            and re.fullmatch('[0-9a-f]{64}', owner['authority_sha256'])
+            and re.fullmatch('[0-9a-f]{64}', verified['SNAPSHOT_SHA256']), 'IDLE_AUTHORITY')
+    future = []
+    for task in morning['PREDEADLINE_PLAN']:
+        key, kind = task['RACE_KEY'], task['KIND']
+        if key not in eligible or kind not in ('BEFOREINFO','ODDS3T'):
+            continue
+        due = datetime.fromisoformat(task['DUE_AT_JST'])
+        cutoff = datetime.fromisoformat(task['MUST_FINISH_BEFORE_JST'])
+        require(due.utcoffset() == cutoff.utcoffset() == timedelta(hours=9)
+                and due.date() == cutoff.date() == now.date() and cutoff-due == timedelta(minutes=7)
+                and task['SOURCE_ID'] == kind.lower()+'-'+key, 'IDLE_PLAN_BINDING')
+        if cutoff <= now:
+            continue
+        if due <= now:
+            return None  # this race could still need capture, inference or delivery
+        if cutoff - now <= timedelta(minutes=10):
+            pre = store.root/'snapshots/predeadline'
+            alternate = ('venue-market-' if kind == 'ODDS3T' else 'published-exhibition-') + key
+            if any((pre/(name+'.json')).exists() for name in (task['SOURCE_ID'], alternate)):
+                return None  # even a partial early input can be publishable
+        if due-now <= timedelta(seconds=60) and due < release:
+            future.append(due)
+    if not future:
+        return None
+    return (min(future), release, at, verified['SNAPSHOT_SHA256'], sha256(authority).hexdigest())
+
+
+def wait_for_idle_fallback(runner, day, acquisition, original, result):
+    report = result.get('LIVE_SOURCE_FAILOVER', {})
+    if (report.get('STATUS') != 'NO_FAILED_OPEN_INPUTS' or report.get('FAILED_INPUTS') != []
+            or report.get('ELIGIBLE_ODDS3T') != [] or report.get('ELIGIBLE_BEFOREINFO') != []
+            or report.get('MARKET_ATTEMPT_LIMIT') != 1 or report.get('SKIPPED') != []
+            or result.get('STADIUM_MARKETS') or result.get('INDEPENDENT_PREVIEWS')):
+        return result
+    try:
+        now = runner.client.clock()
+        target = idle_fallback_boundary(runner, day, acquisition, now)
+        if target is None:
+            return result
+        native = textwrap.dedent(inspect.getsource(inspect.unwrap(original)))
+        require(sha256(native.encode()).hexdigest() == FUNCTIONS['live_source_failover_v1'][1],
+                'IDLE_SELECTOR_SOURCE')
+        due, release, *_ = target
+        delay = (due - runner.client.clock()).total_seconds()
+        if not 0 < delay <= 60:
+            return result
+        print('G11_IDLE_FALLBACK_WAIT=' + str(round(delay, 3)), flush=True)
+        runner.sleeper(delay)
+        wake = runner.client.clock()
+        # Re-read ledger, morning, scope, authority, current plan and its open
+        # races against the original decision time. Native selection below
+        # then applies the real wake clock, provider holds and cutoff again.
+        if (not due <= wake < min(release, due + timedelta(seconds=10))
+                or idle_fallback_boundary(runner, day, acquisition, now) != target):
+            return result
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return result
+    # The first selector reported zero candidates and used zero slots. This
+    # invokes the existing shared fallback only, never the national collector.
+    return original(runner, acquisition)
+
+
+def market_hold_observation(store, host, now):
+    """Classify a saved host hold without acquiring a lease or fetching data."""
+    state = json.loads((store.root/'g11/published-preview-state'/host/'host.json').read_bytes())
+    require(state['host'] == host, 'HOLD_HOST')
+    started, until = (datetime.fromisoformat(state[k]) for k in ('started', 'next'))
+    require(all(t.utcoffset() == timedelta(hours=9) for t in (now, started, until))
+            and started <= now < until, 'HOLD_WINDOW')
+    row = {'reason': 'UNKNOWN_HOLD', 'host_hold_until_jst': until.isoformat()}
+    status = state.get('status')
+    if status in (403, 429):
+        finished = datetime.fromisoformat(state['finished'])
+        if finished.utcoffset() == timedelta(hours=9) and started <= finished <= now:
+            row['reason'] = 'RECORDED_HTTP_' + str(status)
+    elif status == 200 and until == started + timedelta(seconds=90):
+        sid = state.get('source')
+        pattern = (r'(?:odds3t-boatcast|boatcast-preview-(?:tkz|stt|sui|str3))'
+                   if host == BOATCAST else r'odds3t-omura')
+        match = re.fullmatch(pattern + r'-(\d{8}-\d{2}-\d{2})-([a-f0-9]{64})', str(sid))
+        if match and match[1] == state['race']:
+            # response_receipt verifies the raw file's length and complete SHA.
+            rc = store.response_receipt(sid)
+            finished = datetime.fromisoformat(state['finished'])
+            if (rc and rc.get('STATUS') == 'HTTP_200_BYTE_EXACT_READBACK'
+                    and rc.get('HOST') == host and rc.get('SOURCE_ID') == sid
+                    and rc.get('SHA256') == match[2]
+                    and datetime.fromisoformat(rc['CAPTURED_AT_JST']) == finished
+                    and started <= finished <= now):
+                row['reason'] = 'VERIFIED_200_SPACING'
+    return row
+
+
+def report_market_holds(runner, day, result):
+    markets = result.get('STADIUM_MARKETS') or {}
+    labels = {BOATCAST: 'BOATCAST', 'www.omurakyotei.jp': 'OMURA_OFFICIAL'}
+    observed = {}
+    for key, item in markets.items():
+        if (not isinstance(item, dict) or item.get('status') != 'ALL_ALTERNATE_PROVIDERS_PAUSED'
+                or re.fullmatch(day.replace('-', '') + r'-(?:0[1-9]|1\d|2[0-4])-(?:0[1-9]|1[0-2])', key) is None):
+            continue
+        for host in labels:
+            if host not in (item.get('sources') or []):
+                continue
+            if host not in observed:
+                try:
+                    observed[host] = market_hold_observation(runner.store, host, runner.client.clock())
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    observed[host] = {'reason': 'UNCONFIRMED_HOLD'}
+            print('G11_ALTERNATE_MARKET_HOLD=' + json.dumps(
+                {'race_key': key, 'provider': labels[host], **observed[host]}, sort_keys=True), flush=True)
+
+
 @contextmanager
 def context(day):
     if date.fromisoformat(day) < date(2026, 11, 27):
@@ -244,7 +384,18 @@ def context(day):
         finally:
             for owner,name,before in reversed(changes):
                 setattr(owner,name,before)
-    live.capture = capture
+    @wraps(original)
+    def capture_with_evidence(runner, acquisition):
+        result = capture(runner, acquisition)
+        result = wait_for_idle_fallback(runner, day, acquisition, original, result)
+        try:
+            report_market_holds(runner, day, result)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # Evidence is optional. Preserve the native result and its hold.
+            pass
+        return result
+
+    live.capture = capture_with_evidence
     try:
         yield
     finally:

@@ -256,6 +256,13 @@ class OverlappedCheckpointDispatchTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, ''); self.assertEqual(calls, '')
 
+    def test_no_market_input_skips_optional_worker_digest_on_both_full_paths(self):
+        for delayed in (False, True):
+            result, output, calls = self.exercise(count=0, corrupt=True, fallback=delayed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('NO_NEW_INPUT', result.stdout)
+            self.assertEqual((output, calls), ('', ''))
+
     def test_bad_checkpoint_or_capture_stops_before_dispatch(self):
         for kwargs in ({'key': KEY+'4'}, {'key': KEY.replace('critical', 'published')},
                        {'status': 'PARTIAL'}, {'corrupt': True}):

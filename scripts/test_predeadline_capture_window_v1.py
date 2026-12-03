@@ -73,6 +73,23 @@ class EarlyAcquisitionTests(unittest.TestCase):
         self.assertEqual(self.f.sleeps,[90])
         self.assertTrue(all(at == release for _,at in self.f.attempts+self.f.writes))
 
+    def test_expiring_open_fallback_does_not_wait_for_national_release(self):
+        self.host_fixture(120)
+        later = [dict(t) for t in self.f.plan]
+        for task in self.f.plan:
+            end = self.f.now + timedelta(seconds=100)
+            task.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
+                        MUST_FINISH_BEFORE_JST=end.isoformat())
+        for task in later:
+            key = '20261118-17-02'
+            task.update(RACE_KEY=key, SOURCE_ID=task['KIND'].lower()+'-'+key)
+        self.f.plan.extend(later)
+        result = self.collect()
+        self.assertEqual(result['DEFERRED']['REASON'], 'HOST_PAUSED')
+        self.assertEqual(self.f.writes, [])
+        self.assertEqual(self.f.sleeps, [])
+        self.assertIn(self.f.plan[0]['SOURCE_ID'], [r['SOURCE_ID'] for r in result['TASK_DEFERRED']])
+
     def test_403_in_one_venue_keeps_the_earlier_input_and_another_venues_saved_pair(self):
         release = self.host_fixture(1800)
         first, denied = [row['SOURCE_ID'] for row in self.f.plan]

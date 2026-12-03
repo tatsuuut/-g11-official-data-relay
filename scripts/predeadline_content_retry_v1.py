@@ -622,6 +622,19 @@ def resume_at_host_release(first, plan, runner, capture, max_requests, now):
                 if not saved.exists():
                     return True
         return False
+    # The shared alternate selector runs only after this primary collector
+    # returns. Do not sleep through its final open slot for another race.
+    held = {(row.get('SOURCE_ID'), row.get('RACE_KEY')) for row in first.get('TASK_DEFERRED', ())
+            if row.get('REASON') == 'HOST_PAUSED'}
+    for task in plan:
+        if (task['SOURCE_ID'], task['RACE_KEY']) not in held:
+            continue
+        deadline = datetime.fromisoformat(task['MUST_FINISH_BEFORE_JST'])
+        close = deadline - timedelta(seconds=10)
+        if datetime.fromisoformat(task['DUE_AT_JST']) <= now < close <= release:
+            _report('YIELD_TO_OPEN_FALLBACK', race_key=task['RACE_KEY'],
+                    official_release_jst=pause['retry_at_jst'])
+            return first
     if not eligible_at(release):
         return None
     _report('WAIT_FOR_HOST_RELEASE', retry_at_jst=pause['retry_at_jst'])
