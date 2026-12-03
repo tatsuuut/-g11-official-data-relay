@@ -84,6 +84,38 @@ class NightReadbackTests(unittest.TestCase):
                        "PRIVATE_RACE_SENTINEL", "PRIVATE_ERROR_SENTINEL"):
             self.assertNotIn(marker, public)
 
+    def test_native_training_support_and_legacy_nulls(self):
+        self.assertIsNone(self.verify()["models"][0]["training_hits"])
+        for n, hits, days, last, reasons in (
+                (0, 0, 0, None, ["MIN_FIT_N", "MIN_HIT_N", "MIN_MISS_N"]),
+                (10, 4, 2, DAY, ["MIN_FIT_N", "MIN_HIT_N"]),
+                (32, 6, 3, DAY, [])):
+            with self.subTest(n=n):
+                support = dict(training_hits=hits, training_misses=n-hits,
+                               training_days=days, training_last_day=last, training_reasons=reasons)
+                self.model.update({key.upper(): value for key, value in support.items()})
+                self.model.update(TRAINING_N=n, MODEL={"n": n, "hits": hits, "days": days} if n == 32 else None)
+                self.report["MODELS"][0].update(support, n=n)
+                self.save()
+                actual = self.verify()["models"][0]
+                self.assertEqual({key: actual[key] for key in support}, support)
+
+    def test_incomplete_or_inconsistent_support_is_rejected(self):
+        self.model.update(TRAINING_HITS=4)
+        self.save()
+        with self.assertRaisesRegex(ValueError, "M1_TRAINING_FIELDS"):
+            self.verify()
+        self.model.update(TRAINING_MISSES=7, TRAINING_DAYS=1,
+                          TRAINING_LAST_DAY=DAY, TRAINING_REASONS=["MIN_FIT_N", "MIN_HIT_N"])
+        self.save()
+        with self.assertRaisesRegex(ValueError, "M1_TRAINING_COUNTS"):
+            self.verify()
+        self.model["TRAINING_MISSES"] = 6
+        self.report["MODELS"][0]["training_hits"] = 5
+        self.save()
+        with self.assertRaisesRegex(ValueError, "M1_TRAINING_REPORT_BINDING"):
+            self.verify()
+
     def test_missing_report_and_model_are_rejected(self):
         self.report_path.unlink()
         with self.assertRaisesRegex(ValueError, "M1_REPORT_MISSING"):

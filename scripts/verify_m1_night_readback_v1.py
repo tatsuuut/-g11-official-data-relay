@@ -39,6 +39,39 @@ def reason_counts(issues):
     return dict(sorted(counts.items()))
 
 
+def training_support(model, row, reference):
+    fields = ("training_hits", "training_misses", "training_days",
+              "training_last_day", "training_reasons")
+    if not any(field.upper() in model or field in row for field in fields):
+        return dict.fromkeys(fields)
+    require(all(field.upper() in model for field in fields), "M1_TRAINING_FIELDS")
+    support = {field: model[field.upper()] for field in fields}
+    hits, misses, days = (support[field] for field in fields[:3])
+    n = model["TRAINING_N"]
+    require(all(type(value) is int and value >= 0 for value in (hits, misses, days))
+            and hits + misses == n and days <= n and bool(days) == bool(n),
+            "M1_TRAINING_COUNTS")
+    last = support["training_last_day"]
+    require((n == 0 and last is None) or
+            (n > 0 and type(last) is str and re.fullmatch(r"\d{4}-\d{2}-\d{2}", last)
+             and date.fromisoformat(last).isoformat() == last and last <= model["TRAINED_THROUGH"]),
+            "M1_TRAINING_LAST_DAY")
+    limits = ((n, reference.MIN_FIT_N, "MIN_FIT_N"),
+              (hits, reference.MIN_CLASS_N, "MIN_HIT_N"),
+              (misses, reference.MIN_CLASS_N, "MIN_MISS_N"))
+    reasons = [reason for value, threshold, reason in limits if value < threshold]
+    require(support["training_reasons"] == reasons, "M1_TRAINING_REASONS")
+    if model["MODEL"] is not None:
+        fitted = model["MODEL"]
+        require(not reasons and fitted.get("hits") == hits and fitted.get("days") == days,
+                "M1_FITTED_MODEL_SUPPORT")
+    for field, value in support.items():
+        if field in row:
+            require(type(row[field]) is type(value) and row[field] == value,
+                    "M1_TRAINING_REPORT_BINDING")
+    return support
+
+
 def verify_night(state_root, day, reference):
     require(date.fromisoformat(day).isoformat() == day, "M1_DAY")
     root = state_root / "store/g11/p3-confidence-research"
@@ -106,6 +139,7 @@ def verify_night(state_root, day, reference):
             "scope": scope, "points": model["POINTS"], "n": row["n"],
             "status": validation["status"], "model_file_present": True,
             "fitted_model_present": fitted is not None,
+            **training_support(model, row, reference),
             "trained_through": model["TRAINED_THROUGH"],
             "model_sha256": model["CONTENT_SHA256"], "validation_sha256": validation["sha"],
             "validation_closed": validation["closed"],
