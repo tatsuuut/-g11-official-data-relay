@@ -31,6 +31,10 @@ jobs:
     if: vars.G11_RELAY_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      rollover_day: ${{steps.input.outputs.day}}
+      previous_copy: ${{steps.research-prior.outputs.recover_previous || steps.research-prior.outputs.previous}}
+      verified_copy: ${{steps.artifact-proof.outputs.verified || steps.research-prior.outputs.recover_current}}
     env:
       TZ: Asia/Tokyo
       G11_APP_ORIGIN: https://g11-race-lab.higatatsunori2.chatgpt.site
@@ -219,16 +223,21 @@ jobs:
         with:
           path: .relay-cache/state.tgz.gpg
           key: ${{steps.input.outputs.research_key}}
-          fail-on-cache-miss: true
-      - name: Authenticate prior research outputs
-        if: steps.research-cache.outputs.cache-hit=='true'
+          fail-on-cache-miss: false
+      - name: Authenticate the newest retained research checkpoint
+        id: research-prior
+        if: steps.window.outputs.active=='true'
         env:
+          GH_TOKEN: ${{github.token}}
+          MATCHED_RESEARCH_KEY: ${{steps.research-cache.outputs.cache-matched-key}}
+          EXPECTED_RESEARCH_KEY: ${{steps.input.outputs.research_key}}
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          DAY: ${{steps.input.outputs.day}}
         run: |
           set -euo pipefail
-          test '${{steps.research-cache.outputs.cache-matched-key}}' = '${{steps.input.outputs.research_key}}'
+          test -z "$MATCHED_RESEARCH_KEY" || test "$MATCHED_RESEARCH_KEY" = "$EXPECTED_RESEARCH_KEY"
           exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
-          python3 scripts/isolated_research_runner_v1.py decode --destination .research-previous
+          python3 -S scripts/research_artifact_handoff_v1.py restore --day "$DAY" --destination .research-previous
           exec 3<&-
       - name: Prepare dependencies only for an open research window
         if: steps.window.outputs.active=='true' && steps.window.outputs.closing!='true'
@@ -290,6 +299,38 @@ jobs:
         uses: ./.github/actions/g11-publication-checkpoint
         with:
           cache-key: g11-research-v1-${{steps.input.outputs.day}}-${{github.run_id}}-${{github.run_attempt}}
+      - name: Bound encrypted research handover storage
+        id: artifact-size
+        continue-on-error: true
+        if: steps.persisted.outputs.ready=='true' && steps.research-prior.outputs.enabled=='true'
+        env:
+          EXISTING_COPIES: ${{steps.research-prior.outputs.count}}
+        run: |
+          set -euo pipefail
+          test "${EXISTING_COPIES:-4}" -lt 4
+          test "$(stat -c %s .relay-cache/state.tgz.gpg)" -le 33554432
+          echo "G11_RESEARCH_HANDOVER_CIPHER_SHA256=$(sha256sum .relay-cache/state.tgz.gpg | cut -d' ' -f1)"
+      - name: Retain verified research independently of the cache
+        if: steps.artifact-size.outcome=='success'
+        id: research-artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: g11-isolated-research-handover-v1-${{steps.input.outputs.day}}
+          path: .relay-cache/state.tgz.gpg
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 1
+      - name: Verify retained research artifact bytes
+        id: artifact-proof
+        continue-on-error: true
+        if: steps.research-artifact.outcome=='success'
+        env:
+          GH_TOKEN: ${{github.token}}
+          ARTIFACT: ${{steps.research-artifact.outputs.artifact-id}}
+          DAY: ${{steps.input.outputs.day}}
+        run: python3 -S scripts/research_artifact_handoff_v1.py verify --day "$DAY" --verified "$ARTIFACT"
       - name: Publish the independent fixed-study app display after verified persistence
         if: steps.research.outcome=='success' && (steps.persisted.outputs.ready=='true' || steps.research.outputs.no_change=='true')
         env:
@@ -430,3 +471,24 @@ jobs:
         run: |
           echo "::error::Previous-day fixed-study reconciliation is incomplete. See selection, binding, evidence and readback above."
           exit 1
+
+
+  rotate-research-artifacts:
+    needs: saved-research
+    if: always() && needs.saved-research.outputs.previous_copy != '' && needs.saved-research.outputs.verified_copy != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Retain the verified current and previous research checkpoints
+        env:
+          GH_TOKEN: ${{github.token}}
+          DAY: ${{needs.saved-research.outputs.rollover_day}}
+          VERIFIED: ${{needs.saved-research.outputs.verified_copy}}
+          PREVIOUS: ${{needs.saved-research.outputs.previous_copy}}
+        run: python3 -S scripts/research_artifact_handoff_v1.py prune --day "$DAY" --verified "$VERIFIED" --previous "$PREVIOUS"

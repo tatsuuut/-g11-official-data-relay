@@ -11,6 +11,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
     ".github/workflows/g11-morning-wake.yml",
     "ops/morning-wake.txt",
+    "scripts/research_artifact_handoff_v1.py",
+    "scripts/test_research_artifact_handoff_v1.py",
     "scripts/morning_wake_v1.py",
     "scripts/morning_start_v1.py",
     "scripts/test_morning_wake_v1.py",
