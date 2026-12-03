@@ -368,7 +368,52 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 self.assertFalse(result, lines[0])
                 count += 1
                 break
-        self.assertEqual(count, 17)
+        # The optional sealed-model reader adds one NIGHT-only step.
+        self.assertEqual(count, 18)
+
+
+    def test_m1_readback_is_optional_and_only_follows_successful_frozen_night(self):
+        block = step('Read sealed M1 NIGHT', WORKFLOW)
+        self.assertIn('continue-on-error: true', block)
+        self.assertIn('verify_m1_night_readback_v1.py', block)
+        expression = re.search(r'^        if: (.+)
+        names = ('Restore the exact newer compact checkpoint', 'Authenticate the compact recovery manifest',
+                 'Restore only encrypted runtime state', 'Require the selected checkpoint to be restored exactly',
+                 'Decrypt and validate restored state', 'Replay the newest authenticated compact checkpoint',
+                 'Capture and lock dependency-free PREDEADLINE critical lane')
+        positions = [WORKFLOW.index('- name: ' + name + '\n') for name in names]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('fail-on-cache-miss: true', step(names[0], WORKFLOW))
+        restore = step(names[2], WORKFLOW)
+        self.assertIn('steps.compact-recovery.outputs.base_key || steps.checkpoint-choice.outputs.cache_key', restore)
+        self.assertIn('--base-key \'${{steps.restore-state.outputs.cache-matched-key}}\'',
+                      step(names[5], WORKFLOW))
+        self.assertIn('G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}',
+                      step(names[5], WORKFLOW))
+        chain = step('Keep the predeadline relay alive between delayed cron starts', WORKFLOW)
+        self.assertNotIn('steps.critical-save', chain)
+        self.assertNotIn('steps.runtime.outcome', chain)
+        self.assertIn("steps.critical.outcome=='success'", chain)
+        self.assertIn("steps.critical-encrypt.outputs.ready=='true'", chain)
+
+
+if __name__ == '__main__':
+    unittest.main()
+, block, re.MULTILINE)[1]
+        for phase in ('predeadline', 'night', 'morning', 'dry-run'):
+            for outcome in ('success', 'failure', 'skipped'):
+                for frozen in ('true', 'false'):
+                    for transport_only in ('true', 'false'):
+                        values = {'steps.due.outputs.phase': phase,
+                                  'steps.runtime.outcome': outcome,
+                                  'steps.authority.outputs.frozen': frozen,
+                                  'env.G11_NIGHT_TRANSPORT_ONLY': transport_only}
+                        code = re.sub(r'(?:steps|env)\.[\w.-]+',
+                                      lambda m: repr(values[m[0]]), expression)
+                        actual = eval(code.replace('&&', ' and '), {'__builtins__': {}})
+                        expected = (phase == 'night' and outcome == 'success'
+                                    and frozen == 'true' and transport_only != 'true')
+                        self.assertEqual(actual, expected)
 
     def test_recovery_precedes_capture_and_physical_full_base_identity_is_retained(self):
         names = ('Restore the exact newer compact checkpoint', 'Authenticate the compact recovery manifest',
