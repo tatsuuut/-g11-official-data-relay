@@ -57,6 +57,30 @@ class Tests(unittest.TestCase):
         subprocess.run(['bash','-ec',gate], env={**os.environ,'EXISTING_COPIES':result['count']}, check=True)
         self.assertNotEqual(subprocess.run(['bash','-ec',gate],env={**os.environ,'EXISTING_COPIES':'4'}).returncode,0)
 
+    def test_night_composite_holds_on_skipped_or_failed_import(self):
+        root = Path(__file__).resolve().parents[1]
+        action = (root/'.github/actions/g11-research-night-input/action.yml').read_text()
+        expression = next(line.split('${{',1)[1].split('}}',1)[0] for line in action.splitlines()
+                          if line.strip().startswith('value: ${{'))
+        for selected,required,authenticated,imported,waiting,expected in [
+                ('success','true','success','success','false',False),
+                ('success','true','failure','skipped','',True),
+                ('success','true','success','failure','',True),
+                ('success','true','success','success','true',True),
+                ('success','false','skipped','skipped','',False),
+                ('failure','','skipped','skipped','',True)]:
+            condition = expression
+            for key, value in {'steps.select.outcome':selected,'steps.select.outputs.required':required,
+                               'steps.authenticate.outcome':authenticated,'steps.import.outcome':imported,
+                               'steps.import.outputs.waiting':waiting}.items():
+                condition = condition.replace(key,repr(value))
+            # Exercise the workflow's string comparisons and Boolean gates.
+            for operator in ('==','!=','(',')'):
+                condition = condition.replace(operator,' '+operator+' ')
+            result = subprocess.run(['bash','-c','[[ '+condition+' ]]'])
+            self.assertIn(result.returncode,(0,1))
+            self.assertIs(result.returncode == 0,expected)
+
     def test_rerun_attestation_belongs_to_original_upload_attempt(self):
         artifact = {**row(20), 'latest_attempt':2, 'created_at':'2026-12-03T09:00:03.5Z'}
         def job(attempt, minute, proof):

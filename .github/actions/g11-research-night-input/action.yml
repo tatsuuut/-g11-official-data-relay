@@ -6,7 +6,7 @@ inputs:
     description: Current operational race day.
 outputs:
   waiting:
-    value: ${{steps.import.outputs.waiting}}
+    value: ${{steps.select.outcome=='failure' || (steps.select.outputs.required=='true' && (steps.authenticate.outcome!='success' || steps.import.outcome!='success' || steps.import.outputs.waiting!='false'))}}
     description: True only when NIGHT must retry after the independent closing worker.
 runs:
   using: composite
