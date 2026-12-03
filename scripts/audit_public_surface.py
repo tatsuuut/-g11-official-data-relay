@@ -9,6 +9,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    "scripts/verify_m1_night_readback_v1.py",
+    "scripts/test_verify_m1_night_readback_v1.py",
     ".github/workflows/g11-morning-wake.yml",
     "ops/morning-wake.txt",
     "scripts/research_artifact_handoff_v1.py",
