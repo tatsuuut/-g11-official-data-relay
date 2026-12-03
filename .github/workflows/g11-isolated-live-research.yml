@@ -238,7 +238,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: tatsuuut/boat-brain-lab
-          ref: 9c265a5433b81d501d6f1d35a32287bf79c2447b
+          ref: 58f5b309e2ff2146468f50922149c78e0ef260ee
           token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
           path: .g11-deme-research
           persist-credentials: false
