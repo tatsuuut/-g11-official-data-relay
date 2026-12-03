@@ -331,6 +331,9 @@ jobs:
           ARTIFACT: ${{steps.research-artifact.outputs.artifact-id}}
           DAY: ${{steps.input.outputs.day}}
         run: python3 -S scripts/research_artifact_handoff_v1.py verify --day "$DAY" --verified "$ARTIFACT"
+      - name: Record successful retained research artifact verification
+        if: steps.artifact-proof.outcome=='success' && steps.artifact-proof.outputs.verified!='' && steps.artifact-proof.outputs.verified==steps.research-artifact.outputs.artifact-id
+        run: echo 'G11_RETAINED_RESEARCH_ARTIFACT_VERIFIED'
       - name: Publish the independent fixed-study app display after verified persistence
         if: steps.research.outcome=='success' && (steps.persisted.outputs.ready=='true' || steps.research.outputs.no_change=='true')
         env:

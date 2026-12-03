@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 import zipfile
 
 import isolated_research_runner_v1 as worker
@@ -44,15 +45,25 @@ def listing(day):
                 and origin['event'] in {'workflow_run', 'workflow_dispatch'}, 'RESEARCH_HANDOVER_ORIGIN')
         require(type(origin['run_attempt']) is int and origin['run_attempt'] >= 1, 'RESEARCH_HANDOVER_ATTEMPT')
         rows.append({**row, 'latest_attempt': origin['run_attempt']})
-    return sorted(rows, key=lambda row: (row['workflow_run']['id'], row['id']), reverse=True)
+    return rows
 
 
 def download(row, directory):
     directory.mkdir(exist_ok=False)
     archive = directory/'artifact.zip'
-    with archive.open('xb') as out:
-        subprocess.run(['gh', 'api', f'repos/{REPO}/actions/artifacts/{row["id"]}/zip'],
-                       check=True, stdout=out, timeout=100)
+    # A just-created artifact can be listed before its zip is readable.
+    # Retry only GitHub's exact 404, without weakening any byte checks below.
+    for delay in (0, 2, 6):
+        if delay:
+            time.sleep(delay)
+        with archive.open('wb') as out:
+            try:
+                subprocess.run(['gh', 'api', f'repos/{REPO}/actions/artifacts/{row["id"]}/zip'],
+                               check=True, stdout=out, stderr=subprocess.PIPE, timeout=100)
+                break
+            except subprocess.CalledProcessError as exc:
+                if b'(HTTP 404)' not in (exc.stderr or b'') or delay == 6:
+                    raise
     require(archive.stat().st_size == row['size_in_bytes']
             and 'sha256:' + isolation.digest(archive) == row['digest'], 'RESEARCH_HANDOVER_ZIP')
     with zipfile.ZipFile(archive) as zipped:
@@ -98,12 +109,42 @@ def generation(row):
     return (row['workflow_run']['id'], attempt)
 
 
+def newest_first(rows):
+    versions = [(generation(row), row) for row in rows]
+    require(len({v for v, _ in versions}) == len(versions), 'RESEARCH_HANDOVER_DUPLICATE_GENERATION')
+    return [row for _, row in sorted(versions, key=lambda item:item[0], reverse=True)]
+
+
 def passed(job, name):
     return any(s['name'] == name and s['conclusion'] == 'success' for s in job.get('steps', ()))
 
 
+READBACK_MARKER = 'Record successful retained research artifact verification'
+
+
+@lru_cache(maxsize=8)
+def job_log(job_id):
+    return subprocess.check_output(['gh','api',f'repos/{REPO}/actions/jobs/{int(job_id)}/logs'], timeout=30)
+
+
+def uploaded_in_log(row, log):
+    pattern = (rb'(?m)^\S+ Artifact ' + re.escape(row['name'].encode()) +
+               rb' has been successfully uploaded! Final size is [0-9]+ bytes\. Artifact ID is ' +
+               str(row['id']).encode() + rb'\r?$')
+    return len(re.findall(pattern, log)) == 1
+
+
 def verified_producer(row):
-    return passed(producer_job(row), 'Verify retained research artifact bytes')
+    job = producer_job(row)
+    if any(step['name'] == READBACK_MARKER for step in job.get('steps', ())):
+        return passed(job, READBACK_MARKER)
+    # The original optional verify step's REST conclusion is success even if
+    # it failed. Accept a legacy copy only with both exact upload and proof.
+    if not passed(job, 'Verify retained research artifact bytes'):
+        return False
+    log = job_log(job['id'])
+    return uploaded_in_log(row, log) and len(re.findall(
+        rb'(?m)^\S+ G11_RESEARCH_HANDOVER_REMOTE_READBACK=PASS\r?$',log)) == 1
 
 
 def published(row):
@@ -115,7 +156,9 @@ def orphan_cipher_sha(row):
     if not (passed(job, 'Persist and read back only the isolated research namespace')
             and passed(job, 'Retain verified research independently of the cache')):
         return ''
-    log = subprocess.check_output(['gh','api',f'repos/{REPO}/actions/jobs/{int(job["id"])}/logs'], timeout=30)
+    log = job_log(job['id'])
+    if not uploaded_in_log(row, log):
+        return ''
     matches = re.findall(rb'(?m)^\S+ G11_RESEARCH_HANDOVER_CIPHER_SHA256=([0-9a-f]{64})\r?$',log)
     return matches[0].decode() if len(matches) == 1 else ''
 
@@ -130,7 +173,7 @@ def restore(day, destination, cache_key, cache_file, *, night=False):
         cache_version = (int(match[1]), int(match[2]))
     try:
         rows = listing(day) if enabled else []
-        rows.sort(key=generation, reverse=True)
+        rows = newest_first(rows)
         verified = [row for row in rows if verified_producer(row)]
     except (subprocess.SubprocessError, OSError):
         if not cache_key:
@@ -182,11 +225,13 @@ def restore(day, destination, cache_key, cache_file, *, night=False):
 def verify(day, new_id, source):
     require(0 < source.stat().st_size <= LIMIT, 'RESEARCH_HANDOVER_CIPHER_SIZE')
     rows = listing(day)
-    require(len(rows) <= MAX_COPIES and rows and rows[0]['id'] == new_id
-            and rows[0]['workflow_run']['id'] == int(os.environ['GITHUB_RUN_ID'])
-            and rows[0]['latest_attempt'] == int(os.environ['GITHUB_RUN_ATTEMPT']), 'RESEARCH_HANDOVER_UPLOAD_ID')
+    selected = [row for row in rows if row['id'] == new_id]
+    run = int(os.environ['GITHUB_RUN_ID'])
+    require(len(rows) <= MAX_COPIES and len(selected) == 1 and selected[0]['workflow_run']['id'] == run
+            and max(row['workflow_run']['id'] for row in rows) == run
+            and selected[0]['latest_attempt'] == int(os.environ['GITHUB_RUN_ATTEMPT']), 'RESEARCH_HANDOVER_UPLOAD_ID')
     with tempfile.TemporaryDirectory() as temp:
-        saved = download(rows[0], Path(temp)/'saved')
+        saved = download(selected[0], Path(temp)/'saved')
         require(isolation.digest(saved) == isolation.digest(source), 'RESEARCH_HANDOVER_READBACK')
     worker.outputs(verified=new_id)
     print('G11_RESEARCH_HANDOVER_REMOTE_READBACK=PASS', flush=True)
@@ -194,10 +239,10 @@ def verify(day, new_id, source):
 
 def prune(day, verified, previous):
     rows = listing(day)
-    proven = sorted((r for r in rows if verified_producer(r)), key=generation, reverse=True)
+    proven = newest_first(r for r in rows if verified_producer(r))
     require(verified > 0 and previous > 0 and verified != previous and 2 <= len(rows) <= MAX_COPIES
             and [r['id'] for r in proven[:2]] == [verified, previous]
-            and rows[0]['workflow_run']['id'] <= int(os.environ['GITHUB_RUN_ID']),
+            and max(row['workflow_run']['id'] for row in rows) <= int(os.environ['GITHUB_RUN_ID']),
             'RESEARCH_HANDOVER_RETAIN_TWO')
     for row in proven[2:]:
         subprocess.run(['gh', 'api', '-X', 'DELETE', f'repos/{REPO}/actions/artifacts/{row["id"]}'],

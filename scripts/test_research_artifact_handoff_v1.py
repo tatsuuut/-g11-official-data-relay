@@ -171,6 +171,59 @@ class Tests(unittest.TestCase):
                 if success: self.assertEqual(handover.download(a,Path(parent)/'zip').read_bytes(),b'saved cipher')
                 else: self.assertRaises(ValueError,handover.download,a,Path(parent)/'zip')
 
+    def test_legacy_continue_on_error_requires_exact_uploaded_id_and_actual_proof(self):
+        artifact=row(20)
+        proof=b'2026-12-03T06:46:20.0108720Z G11_RESEARCH_HANDOVER_REMOTE_READBACK=PASS\r\n'
+        upload=(f'2026-12-03T06:46:16Z Artifact {artifact["name"]} has been successfully uploaded! '
+                'Final size is 18178486 bytes. Artifact ID is 20\r\n').encode()
+        job={'id':101,'steps':[{'name':'Verify retained research artifact bytes','conclusion':'success'}]}
+        for log,expected in [(upload+proof,True),(upload+b'gh: Not Found (HTTP 404)',False),
+                             (upload+proof+proof,False),(upload.replace(b'ID is 20',b'ID is 21')+proof,False)]:
+            with patch.object(handover,'producer_job',return_value=job),patch.object(handover,'job_log',return_value=log):
+                self.assertIs(handover.verified_producer(artifact),expected)
+        for conclusion,expected in [('success',True),('skipped',False),('failure',False)]:
+            marked={**job,'steps':job['steps']+[{'name':handover.READBACK_MARKER,'conclusion':conclusion}]}
+            with patch.object(handover,'producer_job',return_value=marked),patch.object(handover,'job_log') as history:
+                self.assertIs(handover.verified_producer(artifact),expected)
+                history.assert_not_called()
+
+    def test_download_retries_github_404_only_and_keeps_digest_checks(self):
+        a=row(20)
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,'w') as z:z.writestr('state.tgz.gpg',b'cipher')
+        raw=archive.getvalue()
+        for codes,digest_ok,calls,delays,success in [
+                ([404,404,200],True,3,[2,6],True),([403,200],True,1,[],False),
+                ([404,404,404,200],True,3,[2,6],False),([404,200],False,2,[2],False)]:
+            responses=iter(codes)
+            info={**a,'size_in_bytes':len(raw),'digest':'sha256:'+hashlib.sha256(raw).hexdigest() if digest_ok else 'bad'}
+            def get(*args,**kwargs):
+                code=next(responses)
+                if code!=200:
+                    kwargs['stdout'].write(b'partial')
+                    raise subprocess.CalledProcessError(1,args,stderr=f'gh: error (HTTP {code})'.encode())
+                kwargs['stdout'].write(raw)
+            with tempfile.TemporaryDirectory(dir=self.path) as tmp,patch.object(handover.subprocess,'run',side_effect=get) as get_zip, \
+                    patch.object(handover.time,'sleep') as wait:
+                if success:self.assertEqual(handover.download(info,Path(tmp)/'download').read_bytes(),b'cipher')
+                else:self.assertRaises((ValueError,subprocess.CalledProcessError),handover.download,info,Path(tmp)/'download')
+                self.assertEqual(get_zip.call_count,calls)
+                self.assertEqual([call.args[0] for call in wait.call_args_list],delays)
+
+    def test_generation_order_ignores_nonmonotonic_artifact_ids_for_verify_and_prune(self):
+        rows=[{**row(run),'id':artifact} for run,artifact in [(29,88),(28,102),(30,72)]]
+        newest=handover.newest_first(rows)
+        self.assertEqual([r['id'] for r in newest],[72,88,102])
+        cipher=self.path/'test.gpg';cipher.write_bytes(b'cipher')
+        with patch.object(handover,'listing',return_value=rows),patch.object(handover,'download',return_value=cipher) as download, \
+                patch.dict(os.environ,GITHUB_RUN_ATTEMPT='1'),patch.object(handover,'verified_producer',return_value=True), \
+                patch.object(handover.subprocess,'run') as delete:
+            handover.verify(DAY,72,cipher)
+            self.assertEqual(download.call_args.args[0]['id'],72)
+            handover.prune(DAY,72,88)
+            self.assertTrue(delete.call_args.args[0][-1].endswith('/102'))
+        self.assertRaisesRegex(ValueError,'DUPLICATE_GENERATION',handover.newest_first,[rows[0],rows[0]])
+
     def test_rotation_keeps_two_and_rejects_stale_unverified_or_oversize_lists(self):
         for rows,ids,trusted,valid in [([30,20,10],(30,20),True,True),([29,20,10],(29,20),True,True),
                 ([30,20],(30,20),True,True),([30,20,10],(20,10),True,False),
