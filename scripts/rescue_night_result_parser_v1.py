@@ -130,9 +130,13 @@ def official_input_compatibility():
     verify_permit=invocation.verify_formal_p3_invocation
     morning=official.CanonicalRunner.run_morning
     night_binding=official._night_sg_race_keys_from_saved_b
+    from saved_alternate_archive_v1 import adapt_reader
+    archive_reader = getattr(official, '_validated_odds_archive_record', None)
     def adapted(text,target_date,*,require_full_races=False):
         return parse_night_results(text,target_date,official,parser,require_full_races=require_full_races)
     try:
+        if archive_reader is not None:
+            official._validated_odds_archive_record = adapt_reader(official)
         official.parse_result_text=adapted
         official.parse_schedule_text=adapted_schedule(official)
         compiled_bridge=morning_metadata_bridge(gate)
@@ -150,6 +154,8 @@ def official_input_compatibility():
         with isolate_optional_display(), verified_odds_window(official):
             yield
     finally:
+        if archive_reader is not None:
+            official._validated_odds_archive_record = archive_reader
         official.parse_result_text=parser
         official.parse_schedule_text=schedule_parser
         gate.build_canonical_official_morning_input=bridge

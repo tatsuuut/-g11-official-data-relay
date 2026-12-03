@@ -22,6 +22,7 @@ ALLOWED_FILES = {
     "scripts/checkpoint_authority_eligibility_v1.py",
     "scripts/test_checkpoint_authority_eligibility_v1.py",
     "scripts/test_normal_night_saved_input_scope_v1.py",
+    "scripts/saved_alternate_archive_v1.py",
     "docs/normal-operation-recovery-20261202.md",
     ".github/workflows/g11-recovery-inventory-v1.yml",
     "scripts/recovery_inventory_v1.py",
