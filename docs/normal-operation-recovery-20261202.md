@@ -208,3 +208,126 @@ During setup, Dec3 had no accepted feed and no confirmed day exclusion.
 For each race, the normal successful nationwide capture fetches one beforeinfo response and one odds3t response. P3, WILD4 and Abeken consume the saved inputs. Subsequent jobs reuse verified inputs from the checkpoint. Keep existing safety limits for incomplete responses, provider refusals and approved fallback sources. The first Karatsu race on December 3 produced two successful nationwide acquisition calls. [Live job](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/46993612373/job/143868067547) · [Reuse regression tests](../scripts/test_predeadline_content_retry_v1.py)
 
 Count intraday result traffic separately. The Site checks a shared official daily payout list and stores confirmed race-specific results in its result cache. An already confirmed result can serve all three engines. This morning's cache contains verified results for Karatsu 1R and Ashiya 1R. A cache row establishes a saved result, not the number of upstream list checks. [Result view](https://g11-race-lab.higatatsunori2.chatgpt.site/api/g11-feed?date=2026-12-03&view=v53-final)
+
+## December 3 repair applied — 23:54 JST
+
+This entry supersedes the earlier "private source files: no changes" statement
+only for the explicitly identified collector repair. Historical incident evidence
+above is retained. Existing LOCK/BET/NIGHT bytes and the December 3 authority and
+frozen runtime remain unchanged.
+
+### Applied runtime and evidence changes
+
+- Public PR267 merged at
+  [9291af92811d5686192800253c481cc082856846](https://github.com/tatsuuut/-g11-official-data-relay/commit/9291af92811d5686192800253c481cc082856846).
+  The inline M1 NIGHT reader had pushed the public workflow to 140492 bytes,
+  exceeding the unchanged 139103-byte surface limit and blocking runtime and
+  watchdog startup. The reader is now a bounded, read-only helper; the workflow
+  is 139086 bytes. Native model and validation seals, scope, date and support
+  are checked. Output includes model availability/SHA and recorded reasons;
+  old artifacts without per-scope attribution explicitly remain unrecorded.
+  The step is optional and restricted to successful frozen normal NIGHT.
+- Exact-source gate
+  [47129678495](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47129678495)
+  passed, including eleven native M1 reader cases and the frozen-LIVE exclusion
+  regression. Merged-main gate
+  [47130504308](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47130504308)
+  passed. Merged-main runtime
+  [47130503916](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47130503916)
+  passed the public-surface guard and dry-run. Its fixture receipts and next-day
+  authority dry-run are not real production acquisition or publication evidence.
+- Public PR268 merged at
+  [dee0251eb500949008631c2dff2871e7c3419e13](https://github.com/tatsuuut/-g11-official-data-relay/commit/dee0251eb500949008631c2dff2871e7c3419e13).
+  After the existing verified PREDEADLINE GET and immutable delivery receipt,
+  P3 and V53 independently record each formal snapshot's first retained verified
+  server observation under
+  `daily-runtime/{day}/delivery-first-readback/{P3|V53}/{race}-{snapshot}.json`.
+  Existing evidence and its original receipt are verified and retained on retries.
+  The helper adds no network request and failures cannot reverse successful
+  canonical delivery. Existing full/compact persistence includes these sidecars.
+- PR268 gate
+  [47130648887](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47130648887)
+  passed both required jobs. The delivery suite passed 67 tests, including ten
+  new behavioral cases. Tested merge16b3408044058673c5d6bb6fdd7fa8c65c90c125
+  and reviewed head3040466ec362848cb7aa2a5f2d5af8deedd595f3 share exact tree
+  f2b25f59958994d2a56db070d5f7f86a315edcfe.
+  Independent review found no actionable blocker.
+- Timing evidence is explicitly an upper bound on publication, not device arrival.
+  A first recorded GET after the deadline does not prove late publication.
+  P3's unavailable public LOCK-save time stays null; capture time is not substituted.
+  Goripan timing and the user's actual presentation time are separate evidence.
+  The existing saved-LOCK-before-pause ordering is retained, but full production
+  latency improvement and a timely subsequent LIVE remain unproved.
+
+### M1 collector repair and next-MORNING activation
+
+- Private [PR219](https://github.com/tatsuuut/boat-brain-lab/pull/219) merged at
+  d82ac5fc8aa785fdc68465f8264948113dc52c5a. Verified attributable rejections block
+  their own scope; unassignable source failures and duplicate races remain global.
+  Rejected records are never admitted. A scope whose verified rows are all rejected
+  gets a sealed n=0, unfitted review bundle; its old fitted version stays in history.
+  Sealed model summaries now retain per-scope/global issues, model SHA/availability,
+  training hits/misses/days, actual last development date and fit shortfalls.
+  Fit, issue, load_bundle, thresholds, generation math and certification rules
+  are unchanged.
+- Current-head audits
+  [47130191474](https://github.com/tatsuuut/boat-brain-lab/actions/runs/47130191474),
+  [47130191337](https://github.com/tatsuuut/boat-brain-lab/actions/runs/47130191337)
+  and [47130191311](https://github.com/tatsuuut/boat-brain-lab/actions/runs/47130191311)
+  all passed. The critical audit passed 148 confidence/evidence tests including
+  seven new source-isolation cases. Next-morning validation passed three quarantine
+  cases and 78 permanent authority/accounting/runtime cases.
+- Next-day promotion used the constitution's approved API alternative. The named
+  promotion workflow was NOT dispatched. All eight existing promotion module
+  suites passed across jobs144337462243 and144337462181 in run47130191474.
+  Both checked out merge087ca12f10a346af412382d94d6aabb4f0cee68e, whose full tree
+  0c6c260e5f9b547d353ad6ff8a9ec12bac44c4c6 matches reviewed headbe4164aa and the
+  actual main merge d82ac5fc. At update time, candidate equaled main; the approved
+  source84065196ea9465209a7524af130d290a045841a5 was its ancestor
+  (ahead23, behind0). A force=false update with that expected prior SHA advanced
+  `g11-daily-runtime-approved` to d82ac5fc8aa785fdc68465f8264948113dc52c5a.
+  Ref readback confirmed the exact SHA. No branch rule or current-day authority
+  was altered. The next actual MORNING still must confirm its adopted source.
+- This does not retrospectively reprocess December 3 models or issue confidence
+  for insufficient scopes. The fit minimum remains n>=30 with at least five hits
+  and five misses. A thirteen-ticket scope with n=10 remains insufficient.
+  SOURCE_REVIEW_REQUIRED blocks grade certification, not automatically a fitted
+  SHADOW estimate. MODEL presence and support must be checked separately.
+  TRAINED_THROUGH is the collection cutoff, not the last actual development sample.
+  The fixed October29–December17 validation window and further grade gates remain.
+
+### Independently verified December 3 operational NIGHT
+
+The actual pre-repair NIGHT
+[47120950274/job144304608401](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47120950274/job/144304608401)
+recorded the completion receipt at 23:08:32 JST: formal races142, results142,
+pending0; authority, finance, immutable NIGHT checkpoint, atomic transaction and
+SITE_GET_READBACK all PASS; MORNING/PREDEADLINE LOCK mutations0 and prediction
+recalculation0. The 144-race schedule separately excludes 20261203-20-03 and
+20261203-20-08 for five-entry B-card cardinality. Do not describe all144 as admitted.
+
+- December3 authority: 3ba01ebeb0bb73cd6a627d04b4165f83eb87660427571b20296ca41c6d945dc1
+- Frozen runtime: 614905a4001d6f4392ece21f49a30b3b4991581c
+- Receipt SHA: a6b5dab604d8b58a65423a6c63d1262cfe6704aac49e9cfe942d8ebaad542b63
+- Site payload/GET SHA: 253f100f58c02b184763834c49d43e94e08317bb898941fa27d2b3d4ff303829
+
+The same real NIGHT collector reported M1 candidates2881, eligible2684,
+unsettled/refunded38 and rejected159, with114 model scopes all marked
+SOURCE_REVIEW_REQUIRED by the old aggregate issue logic. The general research
+collector's source_issues0 is a different scope. Neither these logs nor fixture
+success prove that all114 scopes had fitted models. New collector processing,
+actual model SHA/support and actual subsequent saved LIVE remain separate gates.
+
+### Existing December 4 verification handoff
+
+The already enabled December4 08:00 JST confidence/LIVE check retains its original
+schedule and its instruction to present verified saved tickets before investigating
+confidence. Its prompt now carries the applied refs, promotion proof, real NIGHT
+receipt, preserved support/certification rules, and timing-evidence limits.
+No extra official acquisition, private diagnostic run, historical regeneration or
+new schedule was requested for this closeout.
+
+Status: code repairs applied and tested; next-MORNING source approved and read back;
+December3 formal NIGHT completion verified. New-source actual M1 processing,
+subsequent formal LIVE, timely publication and user presentation require their
+own natural-run observations. Do not call those future gates already recovered.
