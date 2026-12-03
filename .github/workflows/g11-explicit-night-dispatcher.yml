@@ -23,6 +23,8 @@ on:
   schedule:
     # Recovery 22:00-01:55 JST; no-op after complete app readback.
     - cron: "*/5 13-16 * * *"
+    # Keep the 02:30 JST check of yesterday's NIGHT independent of today's MORNING.
+    - cron: "30 17 * * *"
     - cron: "15 18-20 * * *"
 
 permissions:
@@ -360,6 +362,7 @@ jobs:
 
 
       - name: Recover incomplete NIGHT after the last-race starter
+        if: github.event.schedule != '30 17 * * *'
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |

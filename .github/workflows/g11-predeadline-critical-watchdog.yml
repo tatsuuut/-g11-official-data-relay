@@ -11,10 +11,9 @@ on:
     workflows: ["runtime sync", "runtime completion dispatch"]
     types: [completed]
   schedule:
-    # Independent MORNING recovery while the normal authority window is open.
-    - cron: "17-57/10 17 * * *"
-    - cron: "7-57/10 18-21 * * *"
-    - cron: "7,17,27 22 * * *"
+    # Independent MORNING recovery at 06:22–07:32 JST.
+    - cron: "22-52/10 21 * * *"
+    - cron: "2-32/10 22 * * *"
     # 08:00-22:55 JST. The accepted MORNING last-race deadline is the stop gate.
     - cron: "0-55/5 23,0-13 * * *"
   workflow_dispatch:
@@ -38,6 +37,7 @@ jobs:
     if: >-
       github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
       inputs.morning_handoff_day == '' &&
+      !(github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]')) &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure')
     concurrency:
       group: g11-predeadline-critical-watchdog
@@ -70,6 +70,7 @@ jobs:
       github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_run' && github.event.workflow_run.name == 'runtime sync' &&
         github.event.workflow_run.conclusion == 'success' &&
+        !(github.event.workflow_run.event == 'push' && contains(github.event.workflow_run.head_commit.message, '[daily-runtime-freeze]')) &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository) ||
        (github.event_name == 'workflow_dispatch' && inputs.morning_handoff_day != ''))

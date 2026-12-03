@@ -55,6 +55,18 @@ class DatedMorningWakeTest(unittest.TestCase):
         self.assertEqual(self.run_marker(), "EXISTING_DAY_FEED")
         self.post.assert_not_called()
 
+    def test_december_marker_waits_for_0620_before_any_read(self):
+        day = "2026-12-04"
+        marker = (day + "\n").encode()
+        message = "[g11-morning-wake] " + day
+        before = datetime.fromisoformat(day + "T06:19:59+09:00")
+        opened = datetime.fromisoformat(day + "T06:20:00+09:00")
+        self.assertEqual(self.run_marker(marker, message, lambda: before), "OUTSIDE_MORNING_WINDOW")
+        self.absent.assert_not_called()
+        self.get.assert_not_called()
+        self.assertEqual(self.run_marker(marker, message, lambda: opened), "DISPATCH_ACCEPTED")
+        self.post.assert_called_once()
+
     def test_active_runtime_appearing_and_native_retry_limit(self):
         self.get.side_effect = [{"workflow_runs": []}, {"workflow_runs": [{"status": "queued"}]}]
         self.assertEqual(self.run_marker(), "ACTIVE_RUNTIME")

@@ -43,6 +43,25 @@ class DayScopeTests(unittest.TestCase):
                         environment=env, check=check)["skip"])
                     check.assert_not_called()
 
+    def test_first_new_morning_window_skips_early_runs_before_restore(self):
+        for env in ({"EVENT_NAME": "schedule"},
+                    {"EVENT_NAME": "push", "COMMIT_MESSAGE": "[morning-current]"},
+                    {"EVENT_NAME": "workflow_dispatch", "REQUESTED_PHASE": "auto"},
+                    {"EVENT_NAME": "workflow_dispatch", "REQUESTED_PHASE": "morning"}):
+            check = Mock()
+            result = self.at("2026-12-04T06:19:59+09:00", environment=env, check=check)
+            self.assertEqual(result, {"skip": True, "reason": "BEFORE_MORNING_START"})
+            self.assertFalse(self.at("2026-12-04T06:20:00+09:00", environment=env, check=check)["skip"])
+            check.assert_not_called()
+
+    def test_previous_night_and_unrelated_dispatch_keep_their_existing_routes(self):
+        check = Mock(return_value=False)
+        self.at("2026-12-04T01:30:00+09:00", check=check)
+        check.assert_called_once_with(scope.ORIGIN, "2026-12-03")
+        for phase in ("night", "predeadline", "dry-run"):
+            env = {"EVENT_NAME": "workflow_dispatch", "REQUESTED_PHASE": phase}
+            self.assertFalse(self.at("2026-12-04T03:00:00+09:00", environment=env, check=check)["skip"])
+
     def test_eight_oclock_begins_daytime_preflight(self):
         check = Mock(return_value=True)
         self.assertTrue(self.at("2026-12-02T08:00:00+09:00", check=check)["skip"])

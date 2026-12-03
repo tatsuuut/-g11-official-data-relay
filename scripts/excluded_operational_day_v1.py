@@ -1,7 +1,7 @@
 """Read-only preflight for explicitly excluded days, before private restore.
 
-Only the existing Site day-validity contract can justify a skip. Unavailable
-status, validation pushes and the current MORNING window retain native gates.
+The dated opening time is checked locally. An excluded day requires confirmation
+from the existing Site day-validity contract.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import os
 import re
 
 from daily_runtime_delivery_v1 import ORIGIN
+from morning_start_v1 import before_morning_start
 from predeadline_watchdog_v1 import JST, confirmed_excluded_day
 
 EXPLICIT_PHASES = {"predeadline", "night", "auto", "same-day-rescue"}
@@ -26,6 +27,13 @@ def evaluate(environment=None, *, now=None, check=None):
     event = environment.get("EVENT_NAME", "")
     phase = environment.get("REQUESTED_PHASE", "")
     message = environment.get("COMMIT_MESSAGE", "")
+    if before_morning_start(now):
+        scheduled = event == "schedule" and now.hour >= 2
+        explicit = event == "workflow_dispatch" and (
+            phase == "morning" or (phase == "auto" and now.hour >= 2))
+        marker = event == "push" and "[morning-current]" in message
+        if scheduled or explicit or marker:
+            return {"skip": True, "reason": "BEFORE_MORNING_START"}
     if "[daily-runtime-freeze]" in message or event == "push":
         return {**result, "reason": "VALIDATION_PUSH_UNCHANGED"}
     if event == "schedule":

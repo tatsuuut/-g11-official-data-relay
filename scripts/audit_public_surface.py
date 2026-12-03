@@ -12,6 +12,7 @@ ALLOWED_FILES = {
     ".github/workflows/g11-morning-wake.yml",
     "ops/morning-wake.txt",
     "scripts/morning_wake_v1.py",
+    "scripts/morning_start_v1.py",
     "scripts/test_morning_wake_v1.py",
     "scripts/excluded_operational_day_v1.py",
     "scripts/test_excluded_operational_day_v1.py",

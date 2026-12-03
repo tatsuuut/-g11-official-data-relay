@@ -26,8 +26,8 @@ on:
         required: false
         type: string
   schedule:
-    - cron: "15-55/5 17 * * *"
-    - cron: "*/5 18-21 * * *"
+    # MORNING runs from 06:20 JST. All cron times are UTC.
+    - cron: "20-55/5 21 * * *"
     - cron: "0-5/5 22 * * *"
     - cron: "*/5 23 * * *"
     - cron: "0-55/5 0-11 * * *"
@@ -134,7 +134,7 @@ jobs:
             if (( 10#${hhmm} < 200 )); then phase=night;
             elif (( 10#${hhmm} >= 215 && 10#${hhmm} < 800 )); then phase=morning; else
             case "${SCHEDULE_EXPRESSION}" in
-              "15-55/5 17 * * *"|"*/5 18-21 * * *"|"0-5/5 22 * * *")
+              "20-55/5 21 * * *"|"0-5/5 22 * * *"|"15-55/5 17 * * *"|"*/5 18-21 * * *")
                 phase="morning"
                 if (( 10#${hhmm} >= 800 && 10#${hhmm} < 2200 )); then phase=predeadline; fi
                 ;;
@@ -195,18 +195,7 @@ jobs:
             test "${operational_date}" = "2026-10-13"
             phase="night"
           fi
-          python3 - "${operational_date}" "${phase}" <<'PY'
-          import datetime as dt
-          import re
-          import sys
-          if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sys.argv[1]) is None:
-              raise SystemExit("G11_RELAY_OPERATIONAL_DATE_FORMAT")
-          dt.date.fromisoformat(sys.argv[1])
-          if sys.argv[2] not in {"auto", "morning", "predeadline", "night", "dry-run", "same-day-rescue"}:
-              raise SystemExit("G11_RELAY_PHASE")
-          PY
-          printf 'operational_date=%s\nphase=%s\n' \
-            "${operational_date}" "${phase}" >> "${GITHUB_OUTPUT}"
+          python3 "${GITHUB_WORKSPACE:-.}/scripts/morning_start_v1.py" "${operational_date}" "${phase}" "$(date +%FT%T)"
       - name: Reject reused PREDEADLINE cache identity
         if: github.run_attempt != '1' && steps.scheduled.outputs.phase == 'predeadline'
         run: |
