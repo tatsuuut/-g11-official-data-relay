@@ -484,7 +484,13 @@ def main():
     require(os.environ.get('CRITICAL_CHECKPOINT_VERIFIED') == 'true',
             'EARLY_PUBLICATION_PERSISTENCE_REQUIRED')
     from predeadline_input_health_v1 import publish_pause_if_observed
-    publish_pause_if_observed(root, args.day)
+    try:
+        publish_saved_locks(root, args, output)
+    finally:
+        publish_pause_if_observed(root, args.day)
+
+
+def publish_saved_locks(root, args, output):
     ready = args.use_prepared and use_prepared_feed(root, args.day, output)
     if not ready:
         ready = project_saved(root / '.relay-state', args.day, os.environ['GITHUB_RUN_ID'],
