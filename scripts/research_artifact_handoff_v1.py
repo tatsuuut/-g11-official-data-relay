@@ -124,7 +124,22 @@ READBACK_MARKER = 'Record successful retained research artifact verification'
 
 @lru_cache(maxsize=8)
 def job_log(job_id):
-    return subprocess.check_output(['gh','api',f'repos/{REPO}/actions/jobs/{int(job_id)}/logs'], timeout=30)
+    # GitHub's own runner decorates command lines with ANSI codes. Consume
+    # the bytes in a pipe only; no part of this log is printed or executed.
+    endpoint = f'repos/{REPO}/actions/jobs/{int(job_id)}/logs'
+    try:
+        body = subprocess.check_output(['gh','api','--allow-escape-sequences',endpoint],
+                                       stderr=subprocess.PIPE, timeout=30)
+    except subprocess.CalledProcessError as exc:
+        if b'unknown flag: --allow-escape-sequences' not in (exc.stderr or b''):
+            raise
+        # Older CLI releases predate this switch and already accept raw logs.
+        body = subprocess.check_output(['gh','api',endpoint], stderr=subprocess.PIPE, timeout=30)
+    proof = re.compile(rb'^\S+ (?:G11_RESEARCH_HANDOVER_REMOTE_READBACK=PASS|'
+                       rb'G11_RESEARCH_HANDOVER_CIPHER_SHA256=[0-9a-f]{64}|'
+                       rb'Artifact g11-isolated-research-handover-v1-[0-9-]+ has been successfully uploaded! '
+                       rb'Final size is [0-9]+ bytes\. Artifact ID is [0-9]+)$')
+    return b'\n'.join(line for line in body.splitlines() if proof.fullmatch(line))
 
 
 def uploaded_in_log(row, log):

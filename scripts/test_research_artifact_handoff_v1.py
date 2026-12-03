@@ -171,6 +171,21 @@ class Tests(unittest.TestCase):
                 if success: self.assertEqual(handover.download(a,Path(parent)/'zip').read_bytes(),b'saved cipher')
                 else: self.assertRaises(ValueError,handover.download,a,Path(parent)/'zip')
 
+    def test_github_cli_reads_ansi_decorated_legacy_logs_into_a_pipe(self):
+        marker=b'2026-12-03T06:51:25Z G11_RESEARCH_HANDOVER_REMOTE_READBACK=PASS'
+        body=b'2026-12-03T06:51:25Z \x1b[36;1mRun gh api\x1b[0m\n'+marker+b'\n'
+        endpoint=f'repos/{handover.REPO}/actions/jobs/144068121218/logs'
+        for legacy in (False, True):
+            unsupported=subprocess.CalledProcessError(1,[],stderr=b'unknown flag: --allow-escape-sequences')
+            calls=[unsupported,body] if legacy else [body]
+            handover.job_log.cache_clear()
+            with patch.object(handover.subprocess,'check_output',side_effect=calls) as fetch:
+                self.assertEqual(handover.job_log(144068121218),marker)
+                self.assertEqual(fetch.call_args_list[0].args,
+                    (['gh','api','--allow-escape-sequences',endpoint],))
+                if legacy:self.assertEqual(fetch.call_args_list[-1].args,(['gh','api',endpoint],))
+        handover.job_log.cache_clear()
+
     def test_legacy_continue_on_error_requires_exact_uploaded_id_and_actual_proof(self):
         artifact=row(20)
         proof=b'2026-12-03T06:46:20.0108720Z G11_RESEARCH_HANDOVER_REMOTE_READBACK=PASS\r\n'
