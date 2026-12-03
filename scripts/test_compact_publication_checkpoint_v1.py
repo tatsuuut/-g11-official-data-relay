@@ -376,30 +376,8 @@ class WorkflowIntegrationTests(unittest.TestCase):
         block = step('Read sealed M1 NIGHT', WORKFLOW)
         self.assertIn('continue-on-error: true', block)
         self.assertIn('verify_m1_night_readback_v1.py', block)
-        expression = re.search(r'^        if: (.+)
-        names = ('Restore the exact newer compact checkpoint', 'Authenticate the compact recovery manifest',
-                 'Restore only encrypted runtime state', 'Require the selected checkpoint to be restored exactly',
-                 'Decrypt and validate restored state', 'Replay the newest authenticated compact checkpoint',
-                 'Capture and lock dependency-free PREDEADLINE critical lane')
-        positions = [WORKFLOW.index('- name: ' + name + '\n') for name in names]
-        self.assertEqual(positions, sorted(positions))
-        self.assertIn('fail-on-cache-miss: true', step(names[0], WORKFLOW))
-        restore = step(names[2], WORKFLOW)
-        self.assertIn('steps.compact-recovery.outputs.base_key || steps.checkpoint-choice.outputs.cache_key', restore)
-        self.assertIn('--base-key \'${{steps.restore-state.outputs.cache-matched-key}}\'',
-                      step(names[5], WORKFLOW))
-        self.assertIn('G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}',
-                      step(names[5], WORKFLOW))
-        chain = step('Keep the predeadline relay alive between delayed cron starts', WORKFLOW)
-        self.assertNotIn('steps.critical-save', chain)
-        self.assertNotIn('steps.runtime.outcome', chain)
-        self.assertIn("steps.critical.outcome=='success'", chain)
-        self.assertIn("steps.critical-encrypt.outputs.ready=='true'", chain)
-
-
-if __name__ == '__main__':
-    unittest.main()
-, block, re.MULTILINE)[1]
+        expression = next(line.split('if: ', 1)[1] for line in block.splitlines()
+                          if line.startswith('        if: '))
         for phase in ('predeadline', 'night', 'morning', 'dry-run'):
             for outcome in ('success', 'failure', 'skipped'):
                 for frozen in ('true', 'false'):
