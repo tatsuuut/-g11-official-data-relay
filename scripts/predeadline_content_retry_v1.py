@@ -208,7 +208,9 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
     key = task['RACE_KEY']
     pre = store.root / 'snapshots' / 'predeadline'
     warm = bool(os.environ.get('G11_WARM_CAPTURE_REMAINING')) and now.date() >= WARM_HANDOFF_FROM
-    if warm:
+    if not warm and not all((pre / f'{kind}-{key}.json').is_file() for kind in ('beforeinfo', 'odds3t')):
+        return False  # Finish this pair in the first pass before yielding.
+    if warm or now.date() >= FIRST_PAIR_READBACK_TARGET_FROM:
         # A later pair must not hide a previously completed, earlier deadline.
         # Only this pass's acquired races count; restored LOCKs are not recut.
         changed = {row['RACE_KEY'] for row in plan if row['SOURCE_ID'] in acquired}
@@ -221,10 +223,9 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
         if not ready:
             return False
         deadline, key = min(ready)
+    if warm:
         ready_seconds = WARM_PUBLICATION_RESERVE_SECONDS + remaining_slots * DEGRADED_SPACING_SECONDS
     else:
-        if not all((pre / f'{kind}-{key}.json').is_file() for kind in ('beforeinfo', 'odds3t')):
-            return False
         ready_seconds = (FIRST_PAIR_READBACK_TARGET_SECONDS
                          if now.date() >= FIRST_PAIR_READBACK_TARGET_FROM else URGENT_READY_SECONDS)
     if not 0 < (deadline - now).total_seconds() <= ready_seconds:

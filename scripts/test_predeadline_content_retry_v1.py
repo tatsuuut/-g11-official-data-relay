@@ -711,8 +711,10 @@ class RetryTests(unittest.TestCase):
                        MUST_FINISH_BEFORE_JST=following_deadline.isoformat())
             following.append(row)
         with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            self.assertFalse(retry.urgent_pair_handoff(self.runner.store, self.task('ODDS3T',key),
-                deadline, now, following, {key, later}, {}, 6))
+            task = dict(self.task('ODDS3T',key), MUST_FINISH_BEFORE_JST=deadline.isoformat())
+            self.assertFalse(retry.urgent_pair_handoff(self.runner.store, task,
+                deadline, now, following, {key, later}, {}, 6,
+                acquired=[task['SOURCE_ID']], plan=[task, *following]))
 
     def test_urgent_handoff_keeps_another_near_cutoff_in_the_first_capture(self):
         self.november20_congestion(next_minute=4)

@@ -44,6 +44,44 @@ def actual_formal_binding():
     return module
 
 
+class CompletedPairHandoffTests(unittest.TestCase):
+    def test_tokuyama_6_earlier_complete_pair_remains_urgent_after_nearby_pairs(self):
+        # Real capture order/deadlines from run 47032061605; pacing stub uses 30s.
+        fixture = old.RetryTests(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setup_paced_day(degraded=True)
+        fixture.now = datetime.fromisoformat('2026-12-03T13:05:11+09:00')
+        fixture.prior_start = fixture.now - timedelta(seconds=30)
+        fixture.plan = []
+        for key, minute in [('20261203-18-06', 10), ('20261203-06-07', 13),
+                            ('20261203-05-07', 15), ('20261203-21-10', 17)]:
+            end = fixture.now.replace(minute=minute, second=0)
+            for kind in ('BEFOREINFO', 'ODDS3T'):
+                row = fixture.task(kind, key)
+                row.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
+                           MUST_FINISH_BEFORE_JST=end.isoformat())
+                fixture.plan.append(row)
+                fixture.responses[row['SOURCE_ID']] = ['complete']
+        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
+            first = retry.collect_with_retry(fixture.original, fixture.runner, max_requests=8,
+                early_wait_seconds=0, early_capture=True)
+        self.assertEqual(first['ACQUIRED'], [row['SOURCE_ID'] for row in fixture.plan[:6]])
+        self.assertEqual(first['WARM_REMAINING'], 2)
+        self.assertEqual(fixture.now, datetime.fromisoformat('2026-12-03T13:07:41+09:00'))
+        report = next(json.loads(line.split('=', 1)[1]) for line in fixture.log.getvalue().splitlines()
+                      if 'URGENT_PAIR_PUBLICATION_HANDOFF' in line)
+        self.assertEqual(report['race_key'], '20261203-18-06')
+        fixture.sleep(retry.HANDOFF_SETUP_SECONDS)
+        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
+                                    'G11_WARM_CAPTURE_REMAINING':'2'}):
+            second = retry.collect_with_retry(fixture.original, fixture.runner, max_requests=2,
+                early_wait_seconds=0, early_capture=True)
+        self.assertEqual(second['ACQUIRED'], [row['SOURCE_ID'] for row in fixture.plan[6:]])
+        self.assertEqual([sid for sid, _ in fixture.attempts], [row['SOURCE_ID'] for row in fixture.plan])
+        self.assertLess(fixture.now, datetime.fromisoformat(fixture.plan[-1]['MUST_FINISH_BEFORE_JST']))
+
+
 class EarlyAcquisitionTests(unittest.TestCase):
     def host_fixture(self, seconds):
         fixture = self.f
