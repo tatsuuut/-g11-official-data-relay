@@ -965,6 +965,36 @@ jobs:
               "WILD_BET_ELIGIBLE_RACES": bet_status["BET_ELIGIBLE_RACES"],
           }, sort_keys=True))
           PY
+      - name: Read back sealed M1 models from this NIGHT
+        if: steps.runtime.outcome=='success'&&steps.due.outputs.phase=='night'&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen=='true'
+        continue-on-error: true
+        working-directory: .g11-private
+        env:
+          OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          from g11.growth_p3.v1_1.confidence_race_reference_v1 import verify_seal
+          day = os.environ['OPERATIONAL_DATE']
+          root = Path('../.relay-state/store/g11/p3-confidence-research')
+          report = json.loads((root / 'race-reference-status.json').read_bytes())
+          if report['AS_OF'] != day or not report['MODELS']:
+              raise ValueError('M1_CURRENT_NIGHT_REPORT_REQUIRED')
+          receipts = []
+          for row in report['MODELS']:
+              scope = row['scope']
+              if not re.fullmatch('[0-9a-f]{64}', scope):
+                  raise ValueError('M1_INVALID_SCOPE')
+              model = json.loads((root / 'race-models' / (scope + '.json')).read_bytes())
+              verify_seal(model)
+              if (model['SCOPE'], model['TRAINED_THROUGH'], model['TRAINING_N'], model['VALIDATION']['status']) != (scope, day, row['n'], row['status']):
+                  raise ValueError('M1_NIGHT_BINDING_MISMATCH')
+              receipts.append(dict(row, trained_through=day, model_sha256=model['CONTENT_SHA256'],
+                                   scope_issue_count=len(model['ISSUES'])))
+          print('G11_M1_VERIFIED_NIGHT=' + json.dumps({'date': day, 'models': receipts,
+                'global_issue_count': len(report['ISSUES']), 'coverage': report['COVERAGE']}, sort_keys=True))
+          PY
       - name: P3 research source
         if: steps.research-isolation.outputs.active!='true'&&steps.research-night.outputs.waiting!='true'&&((steps.runtime.outcome=='success'&&hashFiles('.relay-output/feed.json')!='')||(steps.fast-lane.outputs.enabled=='true'&&steps.critical-save.outputs.ready=='true'))&&steps.due.outputs.phase!='dry-run'&&env.G11_R13!='true'&&!contains('2026-10-16,2026-10-18',steps.due.outputs.operational_date)
         id: deme-source
