@@ -35,6 +35,10 @@ DEGRADED_SPACING_SECONDS = 30
 # Budget the first verified checkpoint/readback and native finalization before
 # leaving a later race to the same worker's remaining serial capture slots.
 URGENT_READY_SECONDS = 180
+# Once the five-minute server-readback target is already under pressure,
+# publish a complete pair before spending serial slots on a later deadline.
+FIRST_PAIR_READBACK_TARGET_FROM = date(2026, 12, 3)
+FIRST_PAIR_READBACK_TARGET_SECONDS = 5 * 60
 HANDOFF_SETUP_SECONDS = 145
 # A warm pass has no third publication slot. Yield only when the existing
 # continuation has room for this checkpoint/readback and its own preparation.
@@ -221,7 +225,8 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
     else:
         if not all((pre / f'{kind}-{key}.json').is_file() for kind in ('beforeinfo', 'odds3t')):
             return False
-        ready_seconds = URGENT_READY_SECONDS
+        ready_seconds = (FIRST_PAIR_READBACK_TARGET_SECONDS
+                         if now.date() >= FIRST_PAIR_READBACK_TARGET_FROM else URGENT_READY_SECONDS)
     if not 0 < (deadline - now).total_seconds() <= ready_seconds:
         return False
     from predeadline_capture_window_v1 import effective_due
@@ -236,6 +241,14 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
             pending.append(end)
     if not pending:
         return False
+    # In the expanded window leave each already-due follow-on task a
+    # five-minute margin after handoff setup and its turn in the paced queue.
+    # Close or tied races that cannot afford that delay stay in this capture.
+    if not warm and (deadline - now).total_seconds() > URGENT_READY_SECONDS:
+        for slot, end in enumerate(sorted(pending)[:remaining_slots], start=1):
+            reserve = HANDOFF_SETUP_SECONDS + slot * DEGRADED_SPACING_SECONDS
+            if (end - now).total_seconds() < reserve + FIRST_PAIR_READBACK_TARGET_SECONDS:
+                return False
     # An overlapping race with too little time for continuation capture stays
     # here. Include the warm publication and fresh worker setup, including ties.
     setup = (WARM_PUBLICATION_RESERVE_SECONDS + WARM_SUCCESSOR_SETUP_SECONDS

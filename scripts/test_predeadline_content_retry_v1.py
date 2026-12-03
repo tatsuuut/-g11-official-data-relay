@@ -664,6 +664,56 @@ class RetryTests(unittest.TestCase):
         self.sleep(14 + 52 + 10)
         self.assertLess(self.now, datetime.fromisoformat(self.plan[2]['MUST_FINISH_BEFORE_JST']))
 
+    def test_tokuyama_ready_pair_uses_first_publication_before_later_races(self):
+        self.setup_paced_day(degraded=True)
+        self.now = datetime.fromisoformat('2026-12-03T12:35:03+09:00')
+        self.prior_start = self.now - timedelta(seconds=30)
+        self.plan = []
+        # Observed deadlines and initial response time in run 47028210568.
+        for key, minute in [('20261203-18-05', 40), ('20261203-21-09', 44),
+                            ('20261203-06-06', 46)]:
+            end = self.now.replace(minute=minute, second=0)
+            for kind in ('BEFOREINFO', 'ODDS3T'):
+                row = self.task(kind, key)
+                row.update(DUE_AT_JST=(end - timedelta(minutes=7)).isoformat(),
+                           MUST_FINISH_BEFORE_JST=end.isoformat())
+                self.plan.append(row)
+                self.responses[row['SOURCE_ID']] = ['complete']
+        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
+            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
+                early_wait_seconds=0, early_capture=True)
+        self.assertEqual(first['ACQUIRED'], [row['SOURCE_ID'] for row in self.plan[:2]])
+        self.assertEqual(first['WARM_REMAINING'], 6)
+        self.assertEqual(len(self.attempts), 2)
+        self.assertEqual(self.now, datetime.fromisoformat('2026-12-03T12:35:33+09:00'))
+        self.sleep(retry.HANDOFF_SETUP_SECONDS)
+        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
+                                    'G11_WARM_CAPTURE_REMAINING':'6'}):
+            warm = retry.collect_with_retry(self.original, self.runner, max_requests=6,
+                early_wait_seconds=0, early_capture=True)
+        self.assertEqual(warm['ACQUIRED'], [row['SOURCE_ID'] for row in self.plan[2:]])
+        self.assertEqual([sid for sid, _ in self.attempts], [row['SOURCE_ID'] for row in self.plan])
+        for row, (_, started) in zip(self.plan, self.attempts):
+            self.assertLess(started, datetime.fromisoformat(row['MUST_FINISH_BEFORE_JST']))
+        for (_, previous), (_, current) in zip(self.attempts, self.attempts[1:]):
+            self.assertGreaterEqual((current - previous).total_seconds(), retry.DEGRADED_SPACING_SECONDS)
+
+    def test_five_minute_handoff_preserves_time_for_later_paced_pair(self):
+        now = datetime.fromisoformat('2026-12-03T12:35:33+09:00')
+        deadline = now.replace(minute=40, second=0)
+        following_deadline = now.replace(minute=43, second=30)
+        key, later = '20261203-18-05', '20261203-21-09'
+        following = []
+        for kind in ('BEFOREINFO', 'ODDS3T'):
+            (self.root/'snapshots/predeadline'/f'{kind.lower()}-{key}.json').write_text('{}')
+            row = self.task(kind, later)
+            row.update(DUE_AT_JST=(following_deadline - timedelta(minutes=7)).isoformat(),
+                       MUST_FINISH_BEFORE_JST=following_deadline.isoformat())
+            following.append(row)
+        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
+            self.assertFalse(retry.urgent_pair_handoff(self.runner.store, self.task('ODDS3T',key),
+                deadline, now, following, {key, later}, {}, 6))
+
     def test_urgent_handoff_keeps_another_near_cutoff_in_the_first_capture(self):
         self.november20_congestion(next_minute=4)
         with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
