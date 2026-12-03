@@ -26,6 +26,7 @@ ALLOWED_FILES = {
     "scripts/independent_original_display_v1.py",
     "scripts/test_independent_original_display_v1.py",
     "scripts/independent_fallback_v1.py",
+    "scripts/completed_overlap_readback_v1.py",
     "scripts/test_independent_fallback_v1.py",
     "scripts/test_independent_fallback_integration_v1.py",
     "docs/independent-fallback-recovery-20261127.md",

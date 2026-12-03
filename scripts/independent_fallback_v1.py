@@ -13,6 +13,7 @@ import importlib
 import inspect
 import json
 import re
+import subprocess
 import textwrap
 import types
 from urllib.parse import urlsplit
@@ -201,7 +202,7 @@ def idle_fallback_boundary(runner, day, acquisition, now):
     require(owner['immutable'] is True and owner['operational_date_jst'] == day
             and re.fullmatch('[0-9a-f]{64}', owner['authority_sha256'])
             and re.fullmatch('[0-9a-f]{64}', verified['SNAPSHOT_SHA256']), 'IDLE_AUTHORITY')
-    future = []
+    future, earlier = [], {}
     for task in morning['PREDEADLINE_PLAN']:
         key, kind = task['RACE_KEY'], task['KIND']
         if key not in eligible or kind not in ('BEFOREINFO','ODDS3T'):
@@ -214,7 +215,10 @@ def idle_fallback_boundary(runner, day, acquisition, now):
         if cutoff <= now:
             continue
         if due <= now:
-            return None  # this race could still need capture, inference or delivery
+            if key in earlier and earlier[key] != cutoff:
+                return None
+            earlier[key] = cutoff
+            continue
         if cutoff - now <= timedelta(minutes=10):
             pre = store.root/'snapshots/predeadline'
             alternate = ('venue-market-' if kind == 'ODDS3T' else 'published-exhibition-') + key
@@ -224,7 +228,16 @@ def idle_fallback_boundary(runner, day, acquisition, now):
             future.append(due)
     if not future:
         return None
-    return (min(future), release, at, verified['SNAPSHOT_SHA256'], sha256(authority).hexdigest())
+    due = min(future)
+    if len(earlier) > 4 or any(cutoff <= due + timedelta(seconds=10) for cutoff in earlier.values()):
+        return None
+    completed = {}
+    if earlier:
+        from completed_overlap_readback_v1 import saved_inputs
+        if not any((store.root.parent/'daily-runtime'/day/'delivery/PREDEADLINE').glob('*.json')):
+            return None
+        completed = {key:(cutoff, saved_inputs(store, key)) for key,cutoff in earlier.items()}
+    return (due, release, at, verified['SNAPSHOT_SHA256'], sha256(authority).hexdigest(), completed)
 
 
 def wait_for_idle_fallback(runner, day, acquisition, original, result):
@@ -243,19 +256,37 @@ def wait_for_idle_fallback(runner, day, acquisition, original, result):
         require(sha256(native.encode()).hexdigest() == FUNCTIONS['live_source_failover_v1'][1],
                 'IDLE_SELECTOR_SOURCE')
         due, release, *_ = target
+        overlaps = target[-1]
+        if overlaps:
+            from completed_overlap_readback_v1 import delivered, fetch_once
+            if due-runner.client.clock() <= timedelta(seconds=3):
+                return result
+            owner_raw = (runner.store.root.parent/'daily-runtime'/day/'authority.json').read_bytes()
+            owner = json.loads(owner_raw)
+            from daily_runtime_bootstrap_v1 import canonical
+            unsigned = dict(owner)
+            certificate_sha = unsigned.pop('authority_sha256')
+            require(sha256(owner_raw).hexdigest() == target[-2]
+                    and owner['schema'] == 'G11_DAILY_RUNTIME_AUTHORITY_V1'
+                    and sha256(canonical(unsigned)).hexdigest() == certificate_sha, 'IDLE_AUTHORITY_CHANGED')
+            headers, raw = fetch_once(day)
+            delivered(runner.store, day, owner, overlaps, headers, raw, runner.client.clock())
+            print('G11_IDLE_FALLBACK_ALREADY_DELIVERED=' + str(len(overlaps)), flush=True)
         delay = (due - runner.client.clock()).total_seconds()
-        if not 0 < delay <= 60:
+        if delay > 60:
             return result
-        print('G11_IDLE_FALLBACK_WAIT=' + str(round(delay, 3)), flush=True)
-        runner.sleeper(delay)
+        if delay > 0:
+            print('G11_IDLE_FALLBACK_WAIT=' + str(round(delay, 3)), flush=True)
+            runner.sleeper(delay)
         wake = runner.client.clock()
         # Re-read ledger, morning, scope, authority, current plan and its open
         # races against the original decision time. Native selection below
         # then applies the real wake clock, provider holds and cutoff again.
         if (not due <= wake < min(release, due + timedelta(seconds=10))
-                or idle_fallback_boundary(runner, day, acquisition, now) != target):
+                or idle_fallback_boundary(runner, day, acquisition, now) != target
+                or runner.client.clock() >= min(release, due + timedelta(seconds=10))):
             return result
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return result
     # The first selector reported zero candidates and used zero slots. This
     # invokes the existing shared fallback only, never the national collector.

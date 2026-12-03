@@ -104,6 +104,148 @@ class IdleFallbackTests(unittest.TestCase):
                 self.assertTrue(prior)
 
 
+class OverlapProofTests(unittest.TestCase):
+    def setUp(self):
+        self.t = TemporaryDirectory()
+        self.addCleanup(self.t.cleanup)
+        day, key = DAY, KEY
+        self.local_time = DAY+'T10:00:00+09:00'
+        self.end = datetime.fromisoformat(DAY+'T10:05:00+09:00')
+        self.owner = {'schema':'G11_DAILY_RUNTIME_AUTHORITY_V1','immutable':True,'operational_date_jst':day,'authority_sha256':'f'*64,'runtime_source_sha':'1'*40,
+                      'p3':{'version':'fixture'}, 'true_ai':{'version':'fixture'}, 'abeken_v53':{'logic_version':'fixture-v53'}, 'wild':{'runtime_version':'fixture'}}
+        self.owner.pop('authority_sha256')
+        self.owner['authority_sha256'] = sha256(json.dumps(self.owner, sort_keys=True, separators=(',',':')).encode()).hexdigest()
+        # Distinct synthetic receipts for all five saved objects.
+        names = ['current-growth-p3-live-', 'abeken-v53-shadow-live-', 'beforeinfo-', 'odds3t-', 'predeadline-prediction-']
+        self.hashes = [sha256(n.encode()).hexdigest() for n in names]
+        p3 = {'STATUS':'CURRENT_GROWTH_P3_LIVE_FORMAL_OUTPUT','RACE_ID':key,'SNAPSHOT':'LIVE','MORNING_LOCK_MUTATED':False,
+              'INPUT_PREDEADLINE_SNAPSHOT_SHA256':self.hashes[4],'PRODUCTION_BETS':['4-3-1','2-6-1'],'PRODUCTION_POINTS':2,
+              'DATA_CAPTURED_AT':self.local_time,'TRIFECTA_CONFIDENCE':{'PREDICTION_LOCKED_AT':self.local_time}}
+        v53 = {'RACE_KEY':key,'FORMAL_USE':True,'BEFOREINFO_SNAPSHOT_SHA256':self.hashes[2],
+               'RESULT':{'STATUS':'READY','RACE_ID':key,'SNAPSHOT_TYPE':'PRE_RACE','LEGACY_45_FALLBACK':False,
+                         'DECISION':{'BUY_SET':['2-3-1'],'BUY_COUNT':1},'LOCKED_AT':self.local_time,'RUNTIME_LOGIC_VERSION':'fixture-v53'}}
+        bodies = [p3, v53, {}, {'PARSED':{'ODDS_ROWS':list(range(120))}},
+                  {'BEFOREINFO_SNAPSHOT_SHA256':self.hashes[2], 'ODDS_SNAPSHOT_SHA256':self.hashes[3]}]
+        self.snapshots = {n+key:{'SNAPSHOT_SHA256':h,'SNAPSHOT':{'STAGE':'PREDEADLINE','NAME':n+key,'PAYLOAD':b}}
+                          for n,h,b in zip(names,self.hashes,bodies)}
+        self.store = NS(root=Path(self.t.name)/'store',load_verified_snapshot=lambda stage,n:self.snapshots[n])
+        self.active = {'model_sha256':'a'*64,'identity':'b'*64,'calibration_sha256':'c'*64}
+        self.gori = {'race_key':key, 'machine_identity':'WILD4','status':'VIRTUAL_PREDEADLINE_LOCK','classification':'FORMAL',
+                     'lock_sha256':'6'*64,'odds_snapshot_sha256':self.hashes[3],'upstream_packet_sha256':'9'*64,
+                     'model_sha256':'a'*64,'effective_model_identity':'b'*64,'calibration_sha256':'c'*64,
+                     'locked_at':self.local_time,'deadline_at':self.end.isoformat(),'bets':[],'bet_count':0,'abstain':True}
+        self.p3view = {'status':'READY','snapshot_sha256':self.hashes[0],'captured_at_jst':self.local_time,
+                      'practical_bets':p3['PRODUCTION_BETS'][:],'production_points':2,
+                      'trifecta_confidence':{'race_id':key,'prediction_locked_at':self.local_time}}
+        self.vview = {'formal_use':True,'legacy_45_fallback':False,'runtime_logic_version':'fixture-v53',
+                      'live':{'snapshot_sha256':self.hashes[1],'locked_at_jst':self.local_time,'buy_count':1,'practical_bets':['2-3-1']}}
+        self.feed = {'generated_at_jst':self.local_time,'source':{'github_sha':'1'*40},'status':'PASS','stage':'PREDEADLINE','operational_date_jst':day,
+                     'daily_runtime':dict(self.owner,phase='PREDEADLINE'),
+                     'goripan':{'status':'VERIFIED_CANONICAL_PROJECTION','machine_identity':'WILD4','formal_from':'2026-10-08',
+                                'observation':{'date':day,'machine_identity':'WILD4','model_sha256':'a'*64,'lifecycle':{'date':day,'active':self.active}}},
+                     'races':[{'key':key,'date_jst':day,'formal_status':'FORMAL','deadline_jst':self.end.isoformat(),
+                               'predeadline':self.p3view, 'abeken_shadow':{'v53':self.vview}, 'wild_pack':{'wild4':{'goripan':self.gori}}}]}
+        self.headers = {'x-g11-source-feed-sha256':'3'*64,'x-g11-wild4-projection-sha256':'4'*64,
+                        'x-g11-readback-scope':'WILD4_SAVED_PROJECTION','x-g11-goripan-status':'VERIFIED_CANONICAL_PROJECTION',
+                        'x-g11-authority-readback-source':'UPSTREAM','x-g11-daily-authority-sha256':self.owner['authority_sha256']}
+        self.receipt = self.store.root.parent/'daily-runtime'/day/'delivery/PREDEADLINE'/('3'*64+'.json')
+        self.receipt.parent.mkdir(parents=True)
+        doc = {'schema':'G11_DAILY_SITE_DELIVERY_RECEIPT_V1','phase':'PREDEADLINE','operational_date_jst':day,
+               'http_success':True,'site_get_readback':'PASS','site_get_sha256':'3'*64,'site_payload_sha256':'3'*64,
+               'authority_sha256':self.owner['authority_sha256'],'runtime_source_sha':self.owner['runtime_source_sha']}
+        doc['receipt_sha256'] = sha256(json.dumps(doc,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        self.receipt.write_text(json.dumps(doc))
+
+    def verify(self, *, corrupt_body=False):
+        from completed_overlap_readback_v1 import delivered, saved_inputs
+        raw = json.dumps(self.feed).encode()
+        headers = {**self.headers, 'x-g11-feed-sha256':('0'*64 if corrupt_body else sha256(raw).hexdigest())}
+        return delivered(self.store, DAY, self.owner, {KEY:(self.end,saved_inputs(self.store,KEY))},headers,raw,self.end-timedelta(seconds=60))
+
+    def test_distinct_three_locks_include_formal_abstain(self):
+        self.assertIsNone(self.verify())
+
+    def test_mixed_timing_uses_one_site_read_and_preserves_undelivered_work(self):
+        start = datetime.fromisoformat(DAY+'T10:01:28+09:00')
+        due = start+timedelta(seconds=32)
+        future = DAY.replace('-','')+'-23-03'
+        def task(key, end):
+            return {'RACE_KEY':key,'SOURCE_ID':'beforeinfo-'+key,'KIND':'BEFOREINFO',
+                    'DUE_AT_JST':(end-timedelta(minutes=7)).isoformat(),'MUST_FINISH_BEFORE_JST':end.isoformat()}
+        plan = [task(KEY, self.end),task(future,due+timedelta(minutes=7))]
+        self.snapshots['official-day-input'] = {'SNAPSHOT_SHA256':'b'*64,'SNAPSHOT':{'PAYLOAD':{
+            'OPERATIONAL_DATE_JST':DAY,'PREDEADLINE_PLAN':plan}}}
+        events = [{'TYPE':'REQUEST_STARTED','AT_JST':start.isoformat(),'PAYLOAD':{
+            'REQUEST_ID':'a','SOURCE_ID':'beforeinfo-'+future,'HOST':adapter.NATIONAL}},
+            {'TYPE':'OUTCOME_RECORDED','AT_JST':start.isoformat(),'PAYLOAD':{
+            'REQUEST_ID':'a','HTTP_STATUS':403,'OUTCOME':'HTTP_403'}}]
+        state = {'STOPPED':False,'ACTIVE_REQUEST':None,'REQUEST_POLICY':'G11_LIVE_REFUSAL_RECOVERY_V1',
+                 'PAUSE_UNTIL':{adapter.NATIONAL:start+timedelta(hours=2)},
+                 'PAUSE_STARTED_AT_JST':{adapter.NATIONAL:start.isoformat()}}
+        self.store.ledger = NS(state=lambda:state,events=lambda:events)
+        (self.receipt.parents[2]/'authority.json').write_text(json.dumps(self.owner))
+        prior = {'LIVE_SOURCE_FAILOVER':{'STATUS':'NO_FAILED_OPEN_INPUTS','FAILED_INPUTS':[],'SKIPPED':[],
+                 'ELIGIBLE_ODDS3T':[],'ELIGIBLE_BEFOREINFO':[],'MARKET_ATTEMPT_LIMIT':1}}
+        for mode in ('complete','future','missing_wild','missing_local','timeout','wake_mutation'):
+            with self.subTest(mode=mode):
+                now, reads, waits, calls = [start], [], [], []
+                def fetch(day):
+                    reads.append(day)
+                    if mode=='timeout':
+                        raise TimeoutError
+                    feed = deepcopy(self.feed)
+                    if mode=='missing_wild':
+                        del feed['races'][0]['wild_pack']
+                    # All proof checks completed just after T-7; no further wait.
+                    if mode=='future':
+                        now[0] = due + timedelta(seconds=1)
+                    raw = json.dumps(feed).encode()
+                    return {**self.headers,'x-g11-feed-sha256':sha256(raw).hexdigest()},raw
+                def sleep(seconds):
+                    now[0] += timedelta(seconds=seconds)
+                    waits.append(seconds)
+                    if mode=='wake_mutation':
+                        state['STOPPED']=True
+                def original(runner, acquisition):
+                    calls.append(now[0])
+                    return {'late_alternate':True}
+                digest = sha256(textwrap.dedent(inspect.getsource(original)).encode()).hexdigest()
+                runner=NS(store=self.store,client=NS(clock=lambda:now[0]),sleeper=sleep,
+                          _formal_prediction_scope=lambda *a,**k:(None,[KEY,future],None))
+                snapshot='odds3t-'+KEY
+                held=self.snapshots.pop(snapshot) if mode=='missing_local' else None
+                try:
+                    with patch.dict(adapter.FUNCTIONS, {'live_source_failover_v1':('capture',digest,1)}), \
+                            patch('completed_overlap_readback_v1.fetch_once',side_effect=fetch):
+                        r=adapter.wait_for_idle_fallback(runner,DAY,{'ACQUIRED':[]},original,prior)
+                finally:
+                    state['STOPPED']=False
+                    if held:
+                        self.snapshots[snapshot]=held
+                self.assertEqual(reads,[] if mode=='missing_local' else [DAY])
+                self.assertEqual(waits,[32] if mode in ('complete','wake_mutation') else [])
+                self.assertEqual(calls,[due] if mode=='complete' else [due+timedelta(seconds=1)] if mode=='future' else [])
+                self.assertEqual(r is prior,mode not in ('complete','future'))
+
+    def test_missing_changed_and_unverified_never_clear_overlap(self):
+        cases = [(self.gori,{'abstain':False}), (self.feed,{'generated_at_jst':self.end.isoformat()}),
+                 (self.gori,{'locked_at':(self.end-timedelta(seconds=5)).isoformat()}), (self.gori,{'bets':['1-1-2'],'bet_count':1,'abstain':False}),
+                 (self.gori,{'locked_at':self.end.isoformat()}), (self.gori,{'effective_model_identity':'d'*64}),
+                 (self.gori,{'odds_snapshot_sha256':'e'*64}),(self.gori,{'race_key':'20261127-24-09'}),
+                 (self.p3view,{'practical_bets':self.p3view['practical_bets'][::-1]}),
+                 (self.vview,{'formal_use':False}), (self.vview['live'],{'snapshot_sha256':'c'*64}),
+                 (self.headers,{'x-g11-readback-scope':'OTHER'}),(self.headers,{'x-g11-source-feed-sha256':'0'*64}),
+                 (self.feed,{'races':self.feed['races']*2}), (self.feed,{'SNAPSHOT_CLASS':'RESCUE'})]
+        for obj,diff in cases:
+            with self.subTest(fields=tuple(diff)), patch.dict(obj,diff), self.assertRaises(ValueError):
+                self.verify()
+        with self.assertRaises(ValueError):
+            self.verify(corrupt_body=True)
+        self.receipt.write_text('{}')
+        with self.assertRaises((KeyError,ValueError)):
+            self.verify()
+
+
 class HoldEvidenceTests(unittest.TestCase):
     def test_local_receipt_and_current_host_hold_are_required_for_success_spacing(self):
         now = datetime.fromisoformat(DAY + 'T10:00:15+09:00')
