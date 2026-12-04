@@ -371,3 +371,24 @@ authority, prediction, model, LOCK, research count or timestamp was fabricated.
 Status: startup backup restored; handoff correction prepared and regression
 tested. These changes do not establish today's publication, new official inputs,
 three-engine timely LOCKs or NIGHT. Deployment evidence follows separately.
+
+### December5 applied handoff correction
+
+- [PR275](https://github.com/tatsuuut/-g11-official-data-relay/pull/275)
+  merged as2b64f026b53d0ddff31fad89ccddc07e98e34542. Main readback has the exact
+  reviewed treea1b035517fe77457049d887f567268fe73ef762b and only the two watchdog
+  files plus this existing ledger differ from the previous base.
+- [Contract run47448360165](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47448360165)
+  passed public-runtime-preparation and contract at reviewed headb88c84f6.
+  Local evidence:14 focused morning-arm tests,76 full watchdog tests, public
+  surface audit and diff check passed. A real successful Dec4 MORNING job also
+  exposes the exact run/attempt and successful step metadata used by the fix.
+- The existing validation-only push marker prevents a known ineligible late
+  rescue dispatch on this merge. Contract CI and all schedules remain enabled.
+  The06:22 backup was read back active, nextDec6 06:22 JST.
+- Latest production database readback still contains Dec4 NIGHT; no Dec5
+  publication was restored or claimed. A previous-NIGHT-parent rescue would
+  require a new nonformal producer contract, authenticated retained-parent
+  verification and complete initial/LIVE/NIGHT/checkpoint integration. The local
+  prototype is not deployed. Its existing prediction lane supports P3/Abeken,
+  not normal WILD4. Do not replace today's absent formal authority with it.
