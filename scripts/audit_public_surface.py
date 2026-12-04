@@ -9,6 +9,12 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    ".github/workflows/g11-missing-morning-parent-audit.yml",
+    "scripts/audit_missing_morning_parent_v1.py",
+    "scripts/test_audit_missing_morning_parent_v1.py",
+    "scripts/test_missing_morning_parent_fixture.py",
+    "scripts/missing_morning_rescue_v1.py",
+    "scripts/test_missing_morning_rescue_v1.py",
     "scripts/verify_m1_night_readback_v1.py",
     "scripts/test_verify_m1_night_readback_v1.py",
     ".github/workflows/g11-morning-wake.yml",
