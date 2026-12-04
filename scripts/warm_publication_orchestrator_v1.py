@@ -17,7 +17,6 @@ import sys
 import time
 
 import encrypt_runtime_state_v1 as checkpoint
-from predeadline_content_retry_v1 import charged_sources
 
 JST = timezone(timedelta(hours=9))
 OUT = Path('.relay-output')
@@ -64,6 +63,7 @@ def identity(day, result):
 
 
 def first_receipt(day, result):
+    from predeadline_content_retry_v1 import charged_sources
     run, gate = identity(day, result)
     source = result['ACQUISITION']
     acquired, slots = source['ACQUIRED'], source['WARM_REMAINING']
@@ -134,6 +134,7 @@ def start(day, base_key):
 
 
 def warm_context(day):
+    from predeadline_content_retry_v1 import charged_sources
     value = read(START)
     first = read(OUT / 'first-critical-result.json')
     run, gate, acquired, slots = first_receipt(day, first)

@@ -42,15 +42,24 @@ def snapshot_state(root, *, digest_file=None):
     root = Path(root)
     require(root.is_dir() and not root.is_symlink(), 'ROOT')
     files, directories = {}, {}
-    for path in sorted(root.rglob('*')):
-        info = path.lstat()
-        name = path.relative_to(root).as_posix()
-        require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode), 'FILE_TYPE')
-        if stat.S_ISREG(info.st_mode):
-            checksum = digest_file(path, info) if digest_file is not None else file_sha(path)
-            files[name] = {'sha256': checksum, 'size': info.st_size, 'mode': stat.S_IMODE(info.st_mode)}
-        else:
-            directories[name] = stat.S_IMODE(info.st_mode)
+    # Directory order does not affect the canonical, sorted JSON digest.
+    # Keep only unvisited directories in memory and stat each entry once.
+    pending = [(root, '')]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                name = prefix + entry.name
+                mode = stat.S_IMODE(info.st_mode)
+                if stat.S_ISDIR(info.st_mode):
+                    directories[name] = mode
+                    pending.append((entry.path, name + '/'))
+                else:
+                    require(stat.S_ISREG(info.st_mode), 'FILE_TYPE')
+                    path = Path(entry.path)
+                    checksum = digest_file(path, info) if digest_file is not None else file_sha(path)
+                    files[name] = {'sha256': checksum, 'size': info.st_size, 'mode': mode}
     return {'files': files, 'directories': directories}
 
 

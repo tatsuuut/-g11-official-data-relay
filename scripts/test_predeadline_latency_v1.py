@@ -343,7 +343,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('uses: actions/cache/save@', step('Save state'))
         self.assertIn("steps.deme-live.outcome!='success'", step('Save state'))
         self.assertIn("steps.delivery-checkpoint.outputs.ready=='true'", step(order[-1]))
-        self.assertEqual(2, text.count('python3 scripts/encrypt_runtime_state_v1.py'))
+        # Each persistence boundary routes the complete state through the same
+        # atomic encryptor. The final route can also return a proven full readback.
+        import compact_publication_checkpoint_v1 as publication
+        for name, mode in [('Encrypt changed state before persistence', 'full'),
+                           ('Persist delivery receipts', 'delivery')]:
+            self.assertEqual(1, step(name).count(
+                f'python3 scripts/compact_publication_checkpoint_v1.py {mode} --day'))
+            with patch.object(sys, 'argv', ['checkpoint', mode, '--day', DAY, '--reuse', 'false']), \
+                    patch.dict(os.environ, {'G11_PRIVATE_REPO_TOKEN': 'fixture'}), \
+                    patch.object(archive, 'encrypt') as encrypt:
+                publication.main()
+                root, target = encrypt.call_args.args
+                self.assertEqual((root, target), (Path('.relay-state'), Path('.relay-cache/state.tgz.gpg')))
+                self.assertIsInstance(encrypt.call_args.kwargs['passphrase_fd'], int)
         self.assertIn('scripts/warm_publication_orchestrator_v1.py critical-encrypt', text)
 
     def test_normal_and_rescue_live_defer_research_and_failed_publish_keeps_it(self):

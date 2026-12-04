@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -225,16 +226,78 @@ def verify(key, readback_hit, *, capture_stage='critical'):
     print('G11_COMPLETE_COMPACT_PUBLICATION_READBACK=PASS', flush=True)
 
 
+def local_tree_identity(root):
+    """Bind all archive members on this Linux runner without rereading cold file bytes."""
+    fingerprint = hashlib.sha256()
+
+    def visit(path, relative, info):
+        directory = stat.S_ISDIR(info.st_mode)
+        if not directory and not stat.S_ISREG(info.st_mode):
+            raise ValueError('UNSUPPORTED_CHECKPOINT_MEMBER')
+        metadata = (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid,
+                    info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        fingerprint.update(os.fsencode(relative) + b'\0' + str(metadata).encode('ascii') + b'\0')
+        if directory:
+            with os.scandir(path) as entries:
+                for entry in sorted(entries, key=lambda item: item.name):
+                    visit(entry.path, relative + '/' + entry.name, entry.stat(follow_symlinks=False))
+
+    visit(root, '.', root.lstat())
+    return fingerprint.hexdigest()
+
+
+def full_checkpoint(mode, day, reuse):
+    """Reuse only this run's unchanged, physically read-back complete ciphertext."""
+    root = Path('.relay-state')
+    cipher = Path('.relay-cache/state.tgz.gpg')
+    candidate = OUT / 'full-delivery-candidate.json'
+    run = os.environ.get('GITHUB_RUN_ID', '')
+    scope = [day, run, os.environ.get('GITHUB_RUN_ATTEMPT', '')]
+    allowed = (reuse == 'true' and run.isdecimal() and scope[2] == '1'
+               and day == datetime.now(JST).date().isoformat()
+               and os.environ.get('GITHUB_REPOSITORY') == 'tatsuuut/-g11-official-data-relay'
+               and os.environ.get('GITHUB_REF') == 'refs/heads/main')
+    tree = None
+    if allowed:
+        try:
+            if mode == 'full':
+                candidate.unlink(missing_ok=True)
+                tree = local_tree_identity(root)
+            else:
+                saved = json.loads(candidate.read_bytes())
+                expected = saved['cipher']
+                if (saved['scope'] == scope and len(expected) == 64
+                        and (OUT / 'publication-state.sha256').read_text() == f'{expected}  {cipher}\n'
+                        and stat.S_ISREG(cipher.lstat().st_mode)
+                        and saved['tree'] == local_tree_identity(root)
+                        and checkpoint.file_sha(cipher) == expected):
+                    print('G11_DELIVERY_FULL_CHECKPOINT=REUSED_VERIFIED_BYTES', flush=True)
+                    return
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    with checkpoint.secret_pipe(secret()) as fd:
+        checkpoint.encrypt(root, cipher, passphrase_fd=fd)
+    if tree is not None:
+        try:
+            checkpoint.atomic_json(candidate, {'scope': scope, 'tree': tree,
+                                               'cipher': checkpoint.file_sha(cipher)})
+        except (OSError, ValueError):
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('restore', 'verify'))
+    parser.add_argument('mode', choices=('restore', 'verify', 'full', 'delivery'))
     parser.add_argument('--day')
+    parser.add_argument('--reuse', default='false')
     parser.add_argument('--base-key', default='')
     parser.add_argument('--checkpoint-key')
     parser.add_argument('--readback-hit')
     parser.add_argument('--capture-stage', choices=('critical', 'warm'), default='critical')
     args = parser.parse_args()
-    if args.mode == 'restore':
+    if args.mode in ('full', 'delivery'):
+        full_checkpoint(args.mode, args.day, args.reuse)
+    elif args.mode == 'restore':
         require(args.day is not None, 'RESTORE_DAY')
         restore(args.day, args.base_key)
     else:
