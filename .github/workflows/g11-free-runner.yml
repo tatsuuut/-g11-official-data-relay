@@ -1115,7 +1115,7 @@ jobs:
         uses: ./.github/actions/g11-publication-checkpoint
         with:
           cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
-          warm-day: ${{steps.warm.outcome=='success'&&steps.due.outputs.operational_date||''}}
+          warm-day: ${{steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'&&steps.due.outputs.operational_date||''}}
       - name: Retry saved publication after an early delivery failure
         id: critical-retry
         if: steps.fast-lane.outputs.enabled=='true'&&(steps.critical-publish.outcome=='failure'||(steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'))&&steps.publication-state-verified.outputs.ready=='true'

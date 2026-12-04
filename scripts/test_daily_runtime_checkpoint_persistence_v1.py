@@ -55,6 +55,36 @@ class PublicationCheckpointGate(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertEqual(output, '')
 
+    def test_prepare_only_for_a_possible_publisher_after_full_checkpoint(self):
+        day = '2026-12-04'
+        final = step('Persist complete state before publication', WORKFLOW)
+        early = step('Save early encrypted critical checkpoint', WORKFLOW)
+        action = step('Prepare current feed during complete checkpoint transfer')
+        warm_expression = re.search(r'^          warm-day: (.+)$', final, re.M)[1]
+        prepare_expression = re.search(r'^      if: (.+)$', action, re.M)[1]
+
+        def evaluate(expression, values):
+            expression = expression.removeprefix('${{').removesuffix('}}').strip()
+            expression = re.sub(r'(?:steps|inputs)\.[\w.-]+', lambda m: repr(values[m[0]]), expression)
+            return eval(expression.replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {})
+
+        def prepares(warm_day, wild4_day='', encrypt='false', compact=''):
+            return bool(evaluate(prepare_expression, {'steps.compact-verified.outputs.ready': compact,
+                        'inputs.warm-day': warm_day, 'inputs.wild4-day': wild4_day,
+                        'inputs.encrypt-full': encrypt}))
+
+        for warm, published, expected in (('success', 'success', False), ('success', 'failure', True),
+                                           ('success', 'skipped', True), ('skipped', 'skipped', False)):
+            with self.subTest(warm=warm, published=published):
+                warm_day = evaluate(warm_expression, {'steps.warm.outcome': warm,
+                    'steps.warm-publish.outcome': published, 'steps.due.outputs.operational_date': day})
+                self.assertEqual(prepares(warm_day), expected)
+        early_day = re.search(r'^          wild4-day: (.+)$', early, re.M)[1]
+        early_encrypt = re.search(r"^          encrypt-full: '([^']+)'$", early, re.M)[1]
+        early_day = evaluate(early_day, {'steps.due.outputs.operational_date': day})
+        self.assertTrue(prepares('', early_day, early_encrypt))
+        self.assertFalse(prepares('', early_day, early_encrypt, compact='true'))
+
     def test_checkpoint_is_restorable_after_delivery_cache_failure(self):
         save = step('Save complete encrypted state before publication')
         restore = step('Read back complete encrypted publication checkpoint')
