@@ -364,11 +364,13 @@ def retry_held_market(runner, day, acquisition, result, markets):
     state = json.loads(raw)
     release = datetime.fromisoformat(state['next'])
     started = datetime.fromisoformat(state['started'])
+    # Use the native venue-market cutoff, including on wake after scheduler delay.
+    last_start = cutoff - timedelta(seconds=10)
     # A bare lease with an unknown transport outcome is still authoritative
     # until 'next'. Only its ordinary 90-second pacing interval is eligible.
     if (state.get('host') != BOATCAST or state.get('status') not in (None, 200)
             or started > now or not timedelta(seconds=89) <= release-started <= timedelta(seconds=90)
-            or not now < release < national_release or cutoff-release < timedelta(seconds=60)):
+            or not now < release < national_release or release >= last_start):
         return
     _, eligible, _ = runner._formal_prediction_scope(morning, failure_prefix='LIVE_FAILOVER_SCOPE')
     if any(t['RACE_KEY'] != key and t['RACE_KEY'] in eligible
@@ -383,7 +385,7 @@ def retry_held_market(runner, day, acquisition, result, markets):
     current = store.ledger.state()
     if (current.get('STOPPED') is not False or current.get('ACTIVE_REQUEST') is not None
             or current.get('PAUSE_UNTIL', {}).get(NATIONAL) != national_release
-            or wake < release or wake >= national_release or cutoff-wake < timedelta(seconds=60)
+            or wake < release or wake >= national_release or wake >= last_start
             or statepath.read_bytes() != raw):
         return
     # The native collector reacquires both leases and repeats withdrawal,

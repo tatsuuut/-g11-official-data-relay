@@ -328,9 +328,10 @@ class MarketRecheckTests(unittest.TestCase):
 
     def test_unused_slot_reopens_only_after_saved_hold(self):
         self.assertEqual(self.simulate(),([89],1))
+        self.assertEqual(self.simulate(remaining=58.784),([89],1))
         for code in (403,429):
             self.assertEqual(self.simulate(code=code),([],0))
-        for case in ({'other':True},{'acquired':True},{'preview':True},{'attempted':True},{'remaining':59}):
+        for case in ({'other':True},{'acquired':True},{'preview':True},{'attempted':True},{'remaining':10}):
             self.assertEqual(self.simulate(**case),([],0))
         self.assertEqual(self.simulate(changed=True),([89],0))
         self.assertEqual(self.simulate(late=True),([89],0))
