@@ -481,7 +481,7 @@ def recheck_exhibition(runner, day, acquisition, result, packet, preview, initia
     morning = verified['SNAPSHOT']['PAYLOAD']
     _, eligible, _ = runner._formal_prediction_scope(verified, failure_prefix='PUBLISHED_PREVIEW_SCOPE')
     availability = importlib.import_module('g11.canonical.predeadline_availability_v1')
-    if key not in eligible or availability.load_verified(store, key):
+    if key not in eligible or availability.load_verified(store, key) is not None:
         return
     directory = store.root/'snapshots/predeadline'
     if any((directory/(name+key+'.json')).exists() for name in ('beforeinfo-', 'published-exhibition-')):
