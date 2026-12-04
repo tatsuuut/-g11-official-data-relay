@@ -331,3 +331,43 @@ Status: code repairs applied and tested; next-MORNING source approved and read b
 December3 formal NIGHT completion verified. New-source actual M1 processing,
 subsequent formal LIVE, timely publication and user presentation require their
 own natural-run observations. Do not call those future gates already recovered.
+
+## December 5 missing MORNING — verified startup and handoff defect
+
+The observed Dec5 scheduled runtime
+[47420833509](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47420833509)
+started at 05:39:39 JST. Its scope step returned `BEFORE_MORNING_START` at
+05:39:45; the private runtime was skipped although the overall run succeeded.
+The success-event watchdog then attempted a nonexistent current-day feed and
+failed with `DAY_FEED_NOT_YET_PUBLISHED` in
+[47420869870](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47420869870).
+The queried Actions index through 08:36 JST contains no normal MORNING or
+scheduled morning-watchdog execution after 06:20. This does not establish why
+GitHub failed to create those schedule events.
+
+The 06:20 start floor was introduced in
+[f86a3d4](https://github.com/tatsuuut/-g11-official-data-relay/commit/f86a3d487d2b632b1c50bdf660456db3a22aa62d)
+on Dec3, effective Dec4. It exposed the preexisting handoff assumption that a
+successful workflow meant a completed MORNING. Dec4 LIVE/input repairs in
+PR270–273 did not change that floor or the morning cron expressions.
+
+The independent 06:22 JST task was found paused and has been re-enabled with
+its existing prompt and schedule. Next due: Dec6 06:22 JST. Its last configuration
+update was Dec4 08:50:29 JST; that timestamp alone does not establish who paused
+it or when that specific setting changed. No late wake marker was written.
+
+The handoff fix verifies the exact upstream run attempt's actual private-runtime
+and app-readback steps before consulting the saved MORNING. Scope-only success
+does not arm or dispatch. Existing saved-feed, authority, deadline and active-run
+checks remain. A separate prior bootstrap dispatch is not required. Explicit
+feed404 returns `MORNING_NOT_PUBLISHED`;403,500 and timeouts remain errors.
+
+Production still showed the accepted Dec4 NIGHT. The seven retained Actions
+caches contained no Dec5 runtime state. The Dec5 morning's authority/LOCKs were
+not recovered. After08:00 the existing delayed lane requires a retained same-day
+authority; a simple rerun cannot establish an absent original. No formal daily
+authority, prediction, model, LOCK, research count or timestamp was fabricated.
+
+Status: startup backup restored; handoff correction prepared and regression
+tested. These changes do not establish today's publication, new official inputs,
+three-engine timely LOCKs or NIGHT. Deployment evidence follows separately.
