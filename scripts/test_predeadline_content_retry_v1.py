@@ -197,6 +197,15 @@ class RetryTests(unittest.TestCase):
         self.responses = {r['SOURCE_ID']: ['complete'] for r in self.plan}
         return [task['SOURCE_ID'] for task in self.plan]
 
+    def test_consumed_last_slot_never_waits_for_another_warm_capture(self):
+        first = {'ACQUIRED': [], 'LATE_CAPTURED': ['expired'], 'MISSED': ['expired']}
+        capture = Mock()
+        with patch.dict(os.environ, {'GITHUB_RUN_ID': '43', 'G11_WARM_FIRST_PUBLIC_READBACK': '43',
+                                     'G11_WARM_CAPTURE_REMAINING': '1'}):
+            self.assertIs(retry.resume_at_warm_due(first, self.runner, capture, 1), first)
+        capture.assert_not_called()
+        self.assertFalse(self.sleeps)
+
     def test_cancelled_venue_skips_new_gets_but_processes_other_venues_and_saved_receipts(self):
         before, odds = self.setup_paced_day()
         other_tasks = [dict(task, RACE_KEY=task['RACE_KEY'].replace('-14-', '-18-'),

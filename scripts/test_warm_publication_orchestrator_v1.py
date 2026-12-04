@@ -146,6 +146,25 @@ class WarmPublicationTests(unittest.TestCase):
                 warm.prepare(DAY)
             prepare.assert_not_called()
 
+    def test_late_response_consumes_one_slot_across_both_warm_receipts(self):
+        late = 'beforeinfo-late'
+        self.first['ACQUISITION'].update(LATE_CAPTURED=[late], MISSED=[late], WARM_REMAINING=5)
+        self.write('.relay-output/result.json', self.first)
+        self.start()
+        result = self.captured()
+        source = result['ACQUISITION']
+        source.update(LATE_CAPTURED=['odds3t-late'], MISSED=['odds3t-late'], WARM_REMAINING=2)
+        self.write('.relay-output/result.json', result)
+        warm.warm_context(DAY)
+        source['WARM_REMAINING'] = 3
+        self.write('.relay-output/result.json', result)
+        with self.assertRaisesRegex(ValueError, 'WARM_BUDGET_OR_STATE'):
+            warm.warm_context(DAY)
+        source.update(LATE_CAPTURED=[late], MISSED=[late], WARM_REMAINING=2)
+        self.write('.relay-output/result.json', result)
+        with self.assertRaisesRegex(ValueError, 'WARM_BUDGET_OR_STATE'):
+            warm.warm_context(DAY)
+
     def test_no_warm_input_does_not_create_a_delta_or_an_extra_publication(self):
         self.start(); self.captured([])
         with patch.object(warm.checkpoint,'prepare_compact_checkpoint') as prepare:
