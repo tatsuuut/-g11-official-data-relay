@@ -433,7 +433,8 @@ def verify_night_readback(feed, readback, headers, checkpoint, authority):
             if field not in row or row[field] is None:
                 continue
             target = "mashiro_hot" if field == "p3_verification" and field not in actual else field
-            expected = hot.mashiro_hot(row[field]) if target == "mashiro_hot" else hot.project(field, row[field])
+            expected = (hot.mashiro_hot(row[field]) if target == "mashiro_hot" else
+                        hot.project(field, row[field], feed["operational_date_jst"]))
             require(hot.includes(actual.get(target), expected), "DAILY_SITE_RACE_READBACK:" + row["key"] + ":" + target)
     for field in hot.NIGHT_TOP:
         if field in feed:

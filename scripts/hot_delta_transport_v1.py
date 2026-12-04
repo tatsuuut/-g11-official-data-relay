@@ -188,7 +188,7 @@ def mashiro_hot(value: dict) -> dict:
     }
 
 
-def project(field: str, value: object) -> object:
+def project(field: str, value: object, day: str = "") -> object:
     if field == "predeadline" and isinstance(value, dict):
         return {k: v for k, v in value.items() if k in PRE_KEYS}
     if field == "predeadline_availability" and isinstance(value, dict):
@@ -212,9 +212,14 @@ def project(field: str, value: object) -> object:
             out["live"] = value["live"]
         return out
     if field == "wild_pack" and isinstance(value, dict):
-        return {k: value[k] for k in (
+        view = {k: value[k] for k in (
             "pre_race", "pre_race_stage", "pre_race_history", "changed",
         ) if k in value}
+        rank = view.get("pre_race")
+        if (day >= "2026-12-05" and value.get("status") == "PRE_RACE_CURRENT"
+                and isinstance(rank, dict) and rank.get("status") == "CURRENT"):
+            view["status"] = "PRE_RACE_CURRENT"
+        return view
     return value
 
 
@@ -461,7 +466,7 @@ def create_delta(incoming: dict, accepted: dict, base_sha: str, research_project
             ):
                 continue
             output_field = "mashiro_hot" if field == "p3_verification" and "p3_verification" not in prior else field
-            current = mashiro_hot(row[field]) if output_field == "mashiro_hot" else project(field, row[field])
+            current = mashiro_hot(row[field]) if output_field == "mashiro_hot" else project(field, row[field], day)
             previous = prior.get(output_field)
             delta = diff(previous, current)
             if previous != current and delta != {}:

@@ -977,7 +977,8 @@ class ExhibitionFirstDeliveryTests(unittest.TestCase):
                 early.saved_position_keys(relay, store, self.day, formal)
 
     def test_forecast_and_later_market_keep_distinct_authorities(self):
-        prior = {'key': self.key, 'p3_snapshot_sha256': 'a' * 64, 'deadline_jst': self.deadline}
+        prior = {'key': self.key, 'p3_snapshot_sha256': 'a' * 64, 'deadline_jst': self.deadline,
+                 'wild_pack': {'status': 'MORNING_CURRENT', 'pre_race': None}}
         accepted = {'operational_date_jst': self.day, 'races': [prior]}
         evidence = {'race_key': self.key, 'morning_snapshot_sha256': 'a' * 64,
                     'beforeinfo_snapshot_sha256': 'b' * 64}
@@ -986,7 +987,8 @@ class ExhibitionFirstDeliveryTests(unittest.TestCase):
                 'market_status': 'PENDING_MARKET', 'market_evidence': evidence,
                 'best_ev': None, 'practical_bets': ['1-2-3']}
         result_market = {'status': 'READY', 'race_key': self.key}
-        row = {**prior, 'wild_pack': {'pre_race': position}, 'predeadline': live,
+        wild = {'status': 'PRE_RACE_CURRENT', 'pre_race': position}
+        row = {**prior, 'wild_pack': wild, 'predeadline': live,
                'p3_result_market': result_market}
         feed = {'operational_date_jst': self.day, 'stage': 'PREDEADLINE',
                 'source': {'run_id': 123}, 'generated_at_jst': live['captured_at_jst'],
@@ -994,8 +996,12 @@ class ExhibitionFirstDeliveryTests(unittest.TestCase):
         delta = hot.create_delta(feed, accepted, 'd' * 64, sequence_offset=2)
         self.assertEqual(123002, delta['PATCH_SEQUENCE'])
         self.assertEqual([{'RACE_KEY': self.key, 'EXPECTED_RACE_VERSION': 'a' * 64,
-                           'CHANGED_FIELDS': {'predeadline': live, 'wild_pack': {'pre_race': position}}}],
+                           'CHANGED_FIELDS': {'predeadline': live, 'wild_pack': wild}}],
                          delta['RACES'])
+        self.assertNotIn('status', hot.project('wild_pack', wild, '2026-12-04'))
+        for incomplete in ({**wild, 'pre_race': None}, {**wild, 'pre_race': {'status': 'WAITING'}},
+                           {**wild, 'status': 'MORNING_CURRENT'}):
+            self.assertNotIn('status', hot.project('wild_pack', incomplete, self.day))
         already_locked = {**row}
         del already_locked['p3_result_market']
         night = {**feed, 'stage': 'NIGHT', 'counts': {'results': 1, 'races': 1, 'pending': 0}}
