@@ -337,6 +337,70 @@ class MarketRecheckTests(unittest.TestCase):
         self.assertEqual(self.simulate(late=True),([89],0))
 
 
+class ExhibitionPriorityTests(unittest.TestCase):
+    def test_only_reviewed_hint_changes_during_capture(self):
+        def odds_missing(*args):
+            return False
+        packet = NS(_market_slot_available=odds_missing)
+        digest = sha256(textwrap.dedent(inspect.getsource(odds_missing)).encode()).hexdigest()
+        with patch.object(adapter, 'MARKET_PRIORITY_SHA', digest):
+            with self.assertRaises(LookupError), adapter.exhibition_priority('2026-12-04', packet) as active:
+                self.assertTrue(active)
+                self.assertTrue(packet._market_slot_available(None, None, None))
+                raise LookupError('packet was interrupted')
+            self.assertIs(packet._market_slot_available, odds_missing)
+            with adapter.exhibition_priority('2026-12-03', packet) as active:
+                self.assertFalse(active)
+                self.assertIs(packet._market_slot_available, odds_missing)
+        with adapter.exhibition_priority('2026-12-04', packet) as active:
+            self.assertFalse(active)
+            self.assertIs(packet._market_slot_available, odds_missing)
+
+    def test_held_shared_slot_returns_to_exhibition_and_never_retries_the_daily_board(self):
+        day, key = '2026-12-04', '20261204-12-07'
+        start = datetime.fromisoformat(day+'T17:59:04+09:00')
+        release = start + timedelta(seconds=90)
+        cutoff = datetime.fromisoformat(day+'T18:02:00+09:00')
+        task = dict(KIND='BEFOREINFO', RACE_KEY=key, SOURCE_ID='beforeinfo-'+key,
+                    MUST_FINISH_BEFORE_JST=cutoff.isoformat(), DUE_AT_JST=(cutoff-timedelta(minutes=7)).isoformat())
+        morning = {'SNAPSHOT':{'PAYLOAD':{'OPERATIONAL_DATE_JST':day, 'PREDEADLINE_PLAN':[task]}}}
+        for stopped, status, withdrawn in [(False,200,False),(True,200,False),(False,403,False),(False,200,True)]:
+            with self.subTest(stopped=stopped, status=status, withdrawn=withdrawn), TemporaryDirectory() as tmp:
+                store = NS(root=Path(tmp), load_verified_snapshot=lambda *_:morning,
+                           ledger=NS(state=lambda:{'STOPPED':stopped, 'PAUSE_UNTIL':{adapter.NATIONAL:cutoff+timedelta(minutes=10)}}))
+                hp=store.root/'g11/published-preview-state'/adapter.BOATCAST/'host.json'
+                hp.parent.mkdir(parents=True)
+                hp.write_text(json.dumps(dict(host=adapter.BOATCAST, status=status,
+                              started=start.isoformat(), next=release.isoformat())))
+                now=[start+timedelta(seconds=1)]
+                calls=[]
+                def sleep(delay):
+                    calls.append(('wait',delay))
+                    now[0]+=timedelta(seconds=delay)
+                def packet(store_, key_, cutoff_, roster, clock):
+                    self.assertEqual((key_,cutoff_,clock()),(key,cutoff,release))
+                    calls.append('packet')
+                    return {'SNAPSHOT':{'PAYLOAD':{'PUBLISHER':adapter.BOATCAST,
+                            'CAPTURED_AT_JST':clock().isoformat()}},'SNAPSHOT_SHA256':'a'*64}
+                runner=NS(store=store, client=NS(clock=lambda:now[0]), sleeper=sleep,
+                          _formal_prediction_scope=lambda *_a,**_kw:(None,[key],None))
+                previews={key:{'status':'INPUT_UNAVAILABLE','reason':'PREVIEW_WINDOW'}}
+                result={'LIVE_SOURCE_FAILOVER':{'STATUS':'ALTERNATE_INPUTS_CHECKED','MARKET_ATTEMPT_LIMIT':1,
+                        'ELIGIBLE_ODDS3T':[key],'ELIGIBLE_BEFOREINFO':[key]},'INDEPENDENT_PREVIEWS':previews,
+                        'STADIUM_MARKETS':{key:{'status':'ALL_ALTERNATE_PROVIDERS_PAUSED','sources':[adapter.BOATCAST]}}}
+                with patch.object(adapter.importlib,'import_module',return_value=NS(load_verified=lambda *_:withdrawn)):
+                    adapter.recheck_exhibition(runner,day,{'ACQUIRED':[]},result,NS(due_observation=packet),
+                                               NS(race_roster=lambda *_:{}),hp.read_bytes(),(lambda:False) if stopped else None)
+                adapter.retry_held_market(runner,day,{'ACQUIRED':[]},result,NS())
+                if status == 403:
+                    self.assertEqual(calls,[])
+                elif withdrawn:
+                    self.assertEqual(calls,[('wait',89.0)])
+                else:
+                    self.assertEqual(calls,[('wait',89.0),'packet'])
+                    self.assertEqual(previews[key]['source'],adapter.BOATCAST)
+
+
 class ScopeTests(unittest.TestCase):
     def test_actual_incident_is_scoped_without_state_mutation(self):
         store,state,events,morning,now = fixture()

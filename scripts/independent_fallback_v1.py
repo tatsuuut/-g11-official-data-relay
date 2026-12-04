@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 from predeadline_input_health_v1 import recorded_incident
 
 SCHEMA = 'G11_USER_AUTHORIZED_INDEPENDENT_FALLBACK_V1'
+EXHIBITION_FIRST_FROM = '2026-12-04'
+MARKET_PRIORITY_SHA = '9dd49e783fa29f8a3049a5ffff67e281705d8d873eaee8b59b2d7a81314364cc'
 NATIONAL = 'www.boatrace.jp'
 BOATCAST = 'race.boatcast.jp'
 HOSTS = frozenset({'boatraceopenapi.github.io', BOATCAST, 'www.omurakyotei.jp'})
@@ -98,7 +100,7 @@ class _Scoped(ast.NodeTransformer):
         return node
 
 
-def _clone(module, additions, *, original=None):
+def _clone(module, additions, *, original=None, exhibition_first=False):
     from exhibition_input_compatibility_v1 import _keep_wrappers
     short = module.__name__.rsplit('.', 1)[-1]
     name, digest, expected = FUNCTIONS[short]
@@ -118,11 +120,12 @@ def _clone(module, additions, *, original=None):
         require(len(matches) == 1, 'NATIONAL_PAUSE_SITE')
         matches[0].body = ast.parse("reasons.add('NATIONAL_HOST_STOPPED')").body
         matches[0].test = ast.Constant(True)
-        first = next(i for i,n in enumerate(node.body) if isinstance(n,ast.If)
-                     and any(isinstance(a,ast.Attribute) and a.attr == 'capture_missing' for a in ast.walk(n)))
-        second = next(i for i,n in enumerate(node.body) if isinstance(n,ast.If)
-                      and any(isinstance(a,ast.Attribute) and a.attr == 'capture_due' for a in ast.walk(n)))
-        node.body[first], node.body[second] = node.body[second], node.body[first]
+        if not exhibition_first:
+            first = next(i for i,n in enumerate(node.body) if isinstance(n,ast.If)
+                         and any(isinstance(a,ast.Attribute) and a.attr == 'capture_missing' for a in ast.walk(n)))
+            second = next(i for i,n in enumerate(node.body) if isinstance(n,ast.If)
+                          and any(isinstance(a,ast.Attribute) and a.attr == 'capture_due' for a in ast.walk(n)))
+            node.body[first], node.body[second] = node.body[second], node.body[first]
     ast.fix_missing_locations(tree)
     namespace = {**inspect.unwrap(original).__globals__, **additions}
     exec(compile(tree, inspect.unwrap(original).__code__.co_filename, 'exec'), namespace)
@@ -131,6 +134,30 @@ def _clone(module, additions, *, original=None):
 
 def _module(module, **changes):
     return types.SimpleNamespace(**{**module.__dict__, **changes})
+
+
+@contextmanager
+def exhibition_priority(day, packet):
+    """Change the reviewed scheduling hint only during shared fallback capture."""
+    if day < EXHIBITION_FIRST_FROM:
+        yield False
+        return
+    original = getattr(packet, '_market_slot_available', None)
+    try:
+        signature = sha256(textwrap.dedent(inspect.getsource(original)).encode()).hexdigest()
+    except (OSError, TypeError):
+        signature = None
+    if signature != MARKET_PRIORITY_SHA:
+        print('G11_EXHIBITION_PRIORITY=UNRECOGNIZED_MARKET_SLOT_POLICY', flush=True)
+        yield False
+        return
+    # Native capture still enforces the deadline, host/race leases, packet
+    # checks, recorded publisher holds and immutable response readback.
+    packet._market_slot_available = lambda store, key, clock: True
+    try:
+        yield True
+    finally:
+        packet._market_slot_available = original
 
 
 def _wait_for_packet(runner, result, modules, proof):
@@ -325,6 +352,82 @@ def market_hold_observation(store, host, now):
     return row
 
 
+def initial_packet_hold(store):
+    path = store.root / 'g11/published-preview-state' / BOATCAST / 'host.json'
+    try:
+        return path.read_bytes() if path.is_file() else None
+    except OSError:
+        return None
+
+
+def wait_for_pacing(runner, day, key, kind, initial_hold=None, stopped=None):
+    """Wait once for an existing 90s host interval within the native race window."""
+    store, clock = runner.store, runner.client.clock
+    now = clock()
+    ledger = store.ledger.state()
+    national_release = ledger.get('PAUSE_UNTIL', {}).get(NATIONAL)
+
+    def allowed(state, at):
+        if stopped is not None:
+            return not stopped()
+        return (state.get('STOPPED') is False and state.get('ACTIVE_REQUEST') is None
+                and national_release is not None and at < national_release
+                and state.get('PAUSE_UNTIL', {}).get(NATIONAL) == national_release)
+
+    if (not allowed(ledger, now)
+            or now.utcoffset() != timedelta(hours=9) or now.date().isoformat() != day):
+        return
+    morning = store.load_verified_snapshot('morning','official-day-input')
+    plan = morning['SNAPSHOT']['PAYLOAD']
+    if plan['OPERATIONAL_DATE_JST'] != day:
+        return
+    tasks = [t for t in plan['PREDEADLINE_PLAN'] if t['RACE_KEY'] == key and t['KIND'] == kind]
+    if len(tasks) != 1 or tasks[0]['SOURCE_ID'] != kind.lower() + '-' + key:
+        return
+    cutoff = datetime.fromisoformat(tasks[0]['MUST_FINISH_BEFORE_JST'])
+    statepath = store.root/'g11/published-preview-state'/BOATCAST/'host.json'
+    raw = statepath.read_bytes()
+    if kind == 'BEFOREINFO' and raw != initial_hold:
+        return
+    state = json.loads(raw)
+    release = datetime.fromisoformat(state['next'])
+    started = datetime.fromisoformat(state['started'])
+    # Use the native prediction-input cutoff, including on wake after scheduler delay.
+    last_start = cutoff - timedelta(seconds=10)
+    # A bare lease with an unknown transport outcome is still authoritative
+    # until 'next'. Only its ordinary 90-second pacing interval is eligible.
+    if (state.get('host') != BOATCAST or state.get('status') not in (None, 200)
+            or started > now or not timedelta(seconds=89) <= release-started <= timedelta(seconds=90)
+            or release <= now or not allowed(ledger, release) or release >= last_start):
+        return
+    _, eligible, _ = runner._formal_prediction_scope(morning, failure_prefix='LIVE_FAILOVER_SCOPE')
+    if key not in eligible:
+        return
+    if any(t['RACE_KEY'] != key and t['RACE_KEY'] in eligible
+           and t['KIND'] in ('BEFOREINFO','ODDS3T')
+           and now < datetime.fromisoformat(t['MUST_FINISH_BEFORE_JST']) <= cutoff
+           for t in plan['PREDEADLINE_PLAN']):
+        return
+    if day >= EXHIBITION_FIRST_FROM:
+        for task in plan['PREDEADLINE_PLAN']:
+            if task['RACE_KEY'] not in eligible or task['KIND'] != 'BEFOREINFO':
+                continue
+            due = datetime.fromisoformat(task['DUE_AT_JST'])
+            if now < due <= release:
+                return
+    delay = (release-clock()).total_seconds()
+    if delay > 0:
+        runner.sleeper(delay)
+    wake = clock()
+    current = store.ledger.state()
+    if (not allowed(current, wake) or wake < release or wake >= last_start
+            or statepath.read_bytes() != raw):
+        return
+    if store.load_verified_snapshot('morning', 'official-day-input') != morning:
+        return
+    return morning, cutoff
+
+
 def retry_held_market(runner, day, acquisition, result, markets):
     """Spend the unused native market slot once the existing shared hold expires."""
     rows = result.get('STADIUM_MARKETS') or {}
@@ -340,53 +443,12 @@ def retry_held_market(runner, day, acquisition, result, markets):
             or row.get('sources') != [BOATCAST] or report.get('ELIGIBLE_ODDS3T') != [key]
             or any(k != key for k in report.get('ELIGIBLE_BEFOREINFO', []))):
         return
+    if day >= EXHIBITION_FIRST_FROM and report.get('ELIGIBLE_BEFOREINFO'):
+        return
     previews = result.get('INDEPENDENT_PREVIEWS') or {}
     if any(not isinstance(v, dict) or v.get('status') != 'INPUT_UNAVAILABLE' for v in previews.values()):
         return
-    store, clock = runner.store, runner.client.clock
-    now = clock()
-    ledger = store.ledger.state()
-    national_release = ledger.get('PAUSE_UNTIL', {}).get(NATIONAL)
-    if (ledger.get('STOPPED') is not False or ledger.get('ACTIVE_REQUEST') is not None
-            or national_release is None or now >= national_release
-            or now.utcoffset() != timedelta(hours=9) or now.date().isoformat() != day):
-        return
-    morning = store.load_verified_snapshot('morning','official-day-input')
-    plan = morning['SNAPSHOT']['PAYLOAD']
-    if plan['OPERATIONAL_DATE_JST'] != day:
-        return
-    tasks = [t for t in plan['PREDEADLINE_PLAN'] if t['RACE_KEY'] == key and t['KIND'] == 'ODDS3T']
-    if len(tasks) != 1 or tasks[0]['SOURCE_ID'] != 'odds3t-' + key:
-        return
-    cutoff = datetime.fromisoformat(tasks[0]['MUST_FINISH_BEFORE_JST'])
-    statepath = store.root/'g11/published-preview-state'/BOATCAST/'host.json'
-    raw = statepath.read_bytes()
-    state = json.loads(raw)
-    release = datetime.fromisoformat(state['next'])
-    started = datetime.fromisoformat(state['started'])
-    # Use the native venue-market cutoff, including on wake after scheduler delay.
-    last_start = cutoff - timedelta(seconds=10)
-    # A bare lease with an unknown transport outcome is still authoritative
-    # until 'next'. Only its ordinary 90-second pacing interval is eligible.
-    if (state.get('host') != BOATCAST or state.get('status') not in (None, 200)
-            or started > now or not timedelta(seconds=89) <= release-started <= timedelta(seconds=90)
-            or not now < release < national_release or release >= last_start):
-        return
-    _, eligible, _ = runner._formal_prediction_scope(morning, failure_prefix='LIVE_FAILOVER_SCOPE')
-    if any(t['RACE_KEY'] != key and t['RACE_KEY'] in eligible
-           and t['KIND'] in ('BEFOREINFO','ODDS3T')
-           and now < datetime.fromisoformat(t['MUST_FINISH_BEFORE_JST']) <= cutoff
-           for t in plan['PREDEADLINE_PLAN']):
-        return
-    delay = (release-clock()).total_seconds()
-    if delay > 0:
-        runner.sleeper(delay)
-    wake = clock()
-    current = store.ledger.state()
-    if (current.get('STOPPED') is not False or current.get('ACTIVE_REQUEST') is not None
-            or current.get('PAUSE_UNTIL', {}).get(NATIONAL) != national_release
-            or wake < release or wake >= national_release or wake >= last_start
-            or statepath.read_bytes() != raw):
+    if wait_for_pacing(runner, day, key, 'ODDS3T') is None:
         return
     # The native collector reacquires both leases and repeats withdrawal,
     # cutoff, existing-save and provider checks before its sole HTTP attempt.
@@ -394,6 +456,43 @@ def retry_held_market(runner, day, acquisition, result, markets):
     if key in retry:
         rows[key] = retry[key]
     print('G11_HELD_MARKET_RECHECK=' + key, flush=True)
+
+
+def recheck_exhibition(runner, day, acquisition, result, packet, preview, initial_hold, stopped=None):
+    """Resume only the held BOATCAST packet, without requesting the daily board again."""
+    report = result.get('LIVE_SOURCE_FAILOVER') or {}
+    keys = report.get('ELIGIBLE_BEFOREINFO') or []
+    if (not initial_hold or acquisition.get('ACQUIRED') != [] or len(keys) != 1
+            or report.get('STATUS') != 'ALTERNATE_INPUTS_CHECKED'):
+        return
+    key = keys[0]
+    for row in (result.get('STADIUM_MARKETS') or {}).values():
+        if not isinstance(row, dict) or row.get('status') != 'ALL_ALTERNATE_PROVIDERS_PAUSED':
+            return
+    for row in (result.get('INDEPENDENT_PREVIEWS') or {}).values():
+        if (not isinstance(row, dict) or row.get('status') != 'INPUT_UNAVAILABLE'
+                or str(row.get('reason','')).startswith('BOATCAST_PREVIEW_')):
+            return
+    target = wait_for_pacing(runner, day, key, 'BEFOREINFO', initial_hold, stopped)
+    if target is None:
+        return
+    verified, cutoff = target
+    store = runner.store
+    morning = verified['SNAPSHOT']['PAYLOAD']
+    _, eligible, _ = runner._formal_prediction_scope(verified, failure_prefix='PUBLISHED_PREVIEW_SCOPE')
+    availability = importlib.import_module('g11.canonical.predeadline_availability_v1')
+    if key not in eligible or availability.load_verified(store, key):
+        return
+    directory = store.root/'snapshots/predeadline'
+    if any((directory/(name+key+'.json')).exists() for name in ('beforeinfo-', 'published-exhibition-')):
+        return
+    verified = packet.due_observation(store, key, cutoff, preview.race_roster(morning, key), runner.client.clock)
+    if verified:
+        payload = verified['SNAPSHOT']['PAYLOAD']
+        result.setdefault('INDEPENDENT_PREVIEWS', {})[key] = {
+            'source': payload['PUBLISHER'], 'captured_at': payload['CAPTURED_AT_JST'],
+            'sha256': verified['SNAPSHOT_SHA256']}
+    print('G11_HELD_EXHIBITION_RECHECK=' + key, flush=True)
 
 
 def report_market_holds(runner, day, result):
@@ -436,11 +535,21 @@ def context(day):
         return
 
     @wraps(original)
-    def capture(runner, acquisition):
+    def capture(runner, acquisition, exhibition_first):
+        initial_hold = initial_packet_hold(runner.store) if exhibition_first else None
+        def check_exhibition(result, packet, preview, stopped=None):
+            if initial_hold:
+                try:
+                    recheck_exhibition(runner, day, acquisition, result, packet, preview, initial_hold, stopped)
+                except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    print('G11_HELD_EXHIBITION_RECHECK_DEFERRED=' + type(exc).__name__, flush=True)
+            return result
+
         try:
             proof = stop_scope(runner.store, day, runner.client.clock())
         except (OSError, ValueError, KeyError, TypeError):
-            return original(runner, acquisition)
+            result = original(runner, acquisition)
+            return check_exhibition(result, modules['boatcast_preview_v1'], modules['published_preview_v1'])
         changes = []
         def blocked():
             try:
@@ -472,11 +581,13 @@ def context(day):
                 preview = _module(modules['published_preview_v1'],capture_missing=_clone(modules['published_preview_v1'],
                            {**additions,'_independent_boatcast':boatcast}))
                 markets = _module(modules['venue_market_v1'],capture_due=_clone(modules['venue_market_v1'],additions))
-                scoped = _clone(live,{**additions,'preview':preview,'markets':markets},original=original)
+                scoped = _clone(live,{**additions,'preview':preview,'markets':markets},original=original,
+                                exhibition_first=exhibition_first)
             except (AttributeError, OSError, ValueError, TypeError, KeyError, StopIteration) as exc:
                 print(SCHEMA + ' DISABLED_REVIEWED_SOURCE ' + type(exc).__name__)
                 return original(runner, acquisition)
             result = scoped(runner,acquisition)
+            check_exhibition(result, boatcast, preview, blocked)
             result['LIVE_SOURCE_FAILOVER']['INDEPENDENT_SCOPE'] = proof
             try:
                 _wait_for_packet(runner,result,{**modules,'scoped_preview':preview},proof)
@@ -490,8 +601,12 @@ def context(day):
     @wraps(original)
     def capture_with_evidence(runner, acquisition):
         capture_started = runner.client.clock()
-        result = capture(runner, acquisition)
-        result = wait_for_idle_fallback(runner, day, acquisition, original, result)
+        with exhibition_priority(day, modules['boatcast_preview_v1']) as exhibition_first:
+            @wraps(original)
+            def select(runner, acquisition):
+                return capture(runner, acquisition, exhibition_first)
+            result = select(runner, acquisition)
+            result = wait_for_idle_fallback(runner, day, acquisition, select, result)
         try:
             from predeadline_capture_diagnostics_v1 import report_preview_priority
             report_preview_priority(runner.store.root, day,
