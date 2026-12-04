@@ -63,12 +63,13 @@ def identity(day, result):
 
 
 def first_receipt(day, result):
+    from predeadline_content_retry_v1 import charged_sources
     run, gate = identity(day, result)
     source = result['ACQUISITION']
     acquired, slots = source['ACQUIRED'], source['WARM_REMAINING']
     require(type(acquired) is list and all(isinstance(item, str) for item in acquired)
             and len(set(acquired)) == len(acquired) and 0 < len(acquired) < 8
-            and type(slots) is int and 1 <= slots <= 7 and len(acquired) + slots == 8, 'FIRST_BUDGET')
+            and type(slots) is int and 1 <= slots <= 7 and len(charged_sources(source, 'G11_WARM_PUBLICATION_FIRST_BUDGET')) + slots == 8, 'FIRST_BUDGET')
     public = read(OUT / 'hot-delta-readback.json')
     binding = public.get('daily_runtime', {})
     require(public.get('operational_date_jst') == day and public.get('stage') == 'PREDEADLINE'
@@ -133,6 +134,7 @@ def start(day, base_key):
 
 
 def warm_context(day):
+    from predeadline_content_retry_v1 import charged_sources
     value = read(START)
     first = read(OUT / 'first-critical-result.json')
     run, gate, acquired, slots = first_receipt(day, first)
@@ -147,11 +149,11 @@ def warm_context(day):
     result = read(OUT / 'result.json')
     _, after = identity(day, result)
     source = result['ACQUISITION']
-    fresh, remaining = source['ACQUIRED'], source.get('WARM_REMAINING', 0)
-    require(type(fresh) is list and all(isinstance(item, str) for item in fresh)
-            and len(set(fresh)) == len(fresh) and not set(fresh).intersection(acquired)
-            and len(fresh) <= slots and type(remaining) is int and 0 <= remaining < slots
-            and (not remaining or remaining + len(fresh) == slots)
+    remaining = source.get('WARM_REMAINING', 0)
+    charged = charged_sources(source, 'G11_WARM_PUBLICATION_WARM_BUDGET_OR_STATE')
+    require(not charged.intersection(charged_sources(first['ACQUISITION']))
+            and len(charged) <= slots and type(remaining) is int and 0 <= remaining < slots
+            and (not remaining or remaining + len(charged) == slots)
             and after['AUTHORITY_SHA256'] == gate['AUTHORITY_SHA256']
             and after['RUNTIME_SOURCE_SHA'] == gate['RUNTIME_SOURCE_SHA']
             and read(STATE / 'relay-state.json').get('CRITICAL') == after, 'WARM_BUDGET_OR_STATE')
