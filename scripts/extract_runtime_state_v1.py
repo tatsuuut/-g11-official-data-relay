@@ -98,7 +98,8 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
             # extractall resumes this generator after applying the file mode
             # and mtime. The private staging tree is still unpublished.
             if inventory_path is not None and member.isfile() and member.sparse is None:
-                extracted[name] = (file_identity((staging / path).stat()), handle.member_digest)
+                extracted[os.path.join(destination, name)] = (
+                    file_identity((staging / path).stat()), handle.member_digest)
 
     try:
         with gzip_stream(archive, decompressor) as compressed:
@@ -126,7 +127,7 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
             from encrypt_runtime_state_v1 import file_sha, save_base_inventory
 
             def extracted_sha(path, info):
-                entry = extracted.get(path.relative_to(destination).as_posix())
+                entry = extracted.get(os.fspath(path))
                 if entry and entry[0] == file_identity(info):
                     return entry[1]
                 return file_sha(path)

@@ -1027,13 +1027,7 @@ jobs:
             eligible=false
             echo 'G11_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
           fi
-          mkdir -p .relay-cache
-          encrypted=".relay-cache/state.tgz.gpg"
-          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
-          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
-            --output "${encrypted}"
-          exec 3<&-
-          test -s "${encrypted}"
+          python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'}}'
           echo "ready=${eligible}" >> "${GITHUB_OUTPUT}"
           if [ "${eligible}" != true ]; then echo 'quarantined=true' >> "${GITHUB_OUTPUT}"; fi
       - name: Preserve unverified encrypted state outside runtime restore lanes
@@ -1925,12 +1919,7 @@ jobs:
             echo 'G11_DELIVERY_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
             exit 0
           fi
-          mkdir -p .relay-cache
-          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
-          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
-            --output .relay-cache/state-delivery.tgz.gpg
-          exec 3<&-
-          cp .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
+          python3 scripts/compact_publication_checkpoint_v1.py delivery --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.publication-state-verified.outputs.full-ready=='true'&&steps.critical-retry.outcome=='skipped'&&steps.publish.outcome=='skipped'&&steps.deme-live.outcome=='skipped'}}'
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
           [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
       - name: Save state

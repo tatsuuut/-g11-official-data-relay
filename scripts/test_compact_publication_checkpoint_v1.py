@@ -44,6 +44,98 @@ def local_agent_socket_denied(home):
     return False
 
 
+class FullDeliveryReuseTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        previous = Path.cwd()
+        os.chdir(folder.name)
+        self.addCleanup(os.chdir, previous)
+        self.state = Path('.relay-state')
+        self.state.mkdir()
+        self.lock = self.state / 'saved-lock'
+        self.lock.write_bytes(b'initial')
+        self.cipher = Path('.relay-cache/state.tgz.gpg')
+        self.cipher.parent.mkdir()
+        proof.OUT.mkdir()
+        self.checksum = proof.OUT / 'publication-state.sha256'
+        environ = patch.dict(os.environ, {'GITHUB_REF': 'refs/heads/main',
+            'GITHUB_RUN_ID': '43', 'GITHUB_RUN_ATTEMPT': '1', 'G11_PRIVATE_REPO_TOKEN': 'test',
+            'GITHUB_REPOSITORY': 'tatsuuut/-g11-official-data-relay'})
+        environ.start()
+        self.addCleanup(environ.stop)
+        encrypt = patch.object(checkpoint, 'encrypt', side_effect=self.seal)
+        self.encrypt = encrypt.start()
+        self.addCleanup(encrypt.stop)
+
+    def seal(self, root, cipher, *, passphrase_fd):
+        self.assertEqual(os.read(passphrase_fd, 100), b'test\n')
+        cipher.write_bytes(b'complete fixture archive:' + self.lock.read_bytes())
+
+    def prepare(self, reuse='true'):
+        proof.full_checkpoint('full', DAY, reuse)
+        self.checksum.write_text(f'{checkpoint.file_sha(self.cipher)}  {self.cipher}\n')
+
+    def test_verified_same_day_uses_identical_remote_bytes(self):
+        self.prepare()
+        original = self.cipher.read_bytes()
+        # The exact remote cache readback restores the bytes onto a new inode.
+        self.cipher.unlink()
+        self.cipher.write_bytes(original)
+        proof.full_checkpoint('delivery', DAY, 'true')
+        self.assertEqual(self.encrypt.call_count, 1)
+        self.assertEqual(self.cipher.read_bytes(), original)
+
+    def test_changed_lock_same_size_and_restored_mtime_cannot_reuse(self):
+        self.prepare()
+        old = self.lock.stat()
+        self.lock.write_bytes(b'changed')
+        os.utime(self.lock, ns=(old.st_atime_ns, old.st_mtime_ns))
+        proof.full_checkpoint('delivery', DAY, 'true')
+        self.assertEqual(self.encrypt.call_count, 2)
+        self.assertIn(b'changed', self.cipher.read_bytes())
+
+    def test_topology_mode_checksum_cipher_and_scope_fail_closed(self):
+        empty = self.state / 'empty'
+        empty.mkdir()
+        for change in (lambda: empty.chmod(0o701), lambda: empty.rename(self.state/'moved'),
+                       lambda: self.checksum.unlink(), lambda: self.cipher.write_bytes(b'bad'),
+                       lambda: os.environ.update(GITHUB_RUN_ID='44')):
+            with self.subTest(change=change):
+                self.prepare()
+                before = self.encrypt.call_count
+                change()
+                proof.full_checkpoint('delivery', DAY, 'true')
+                self.assertEqual(self.encrypt.call_count, before + 1)
+
+    def test_other_lane_missing_readback_retries_and_other_days_encrypt(self):
+        for first, second, scope in [('false', 'true', {}), ('true', 'false', {}),
+                                      ('true', 'true', {'GITHUB_RUN_ATTEMPT': '2'}),
+                                      ('true', 'true', {'GITHUB_REF': 'refs/heads/feature'})]:
+            with self.subTest(first=first, second=second, scope=scope):
+                (proof.OUT/'full-delivery-candidate.json').unlink(missing_ok=True)
+                self.prepare(first)
+                before = self.encrypt.call_count
+                with patch.dict(os.environ, scope):
+                    proof.full_checkpoint('delivery', DAY, second)
+                self.assertEqual(self.encrypt.call_count, before + 1)
+        self.prepare()
+        before = self.encrypt.call_count
+        proof.full_checkpoint('delivery', '2020-01-01', 'true')
+        self.assertEqual(self.encrypt.call_count, before + 1)
+
+    def test_workflow_requires_full_readback_before_final_cache_save(self):
+        initial = step('Encrypt changed state before persistence', WORKFLOW)
+        self.assertIn("steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'", initial)
+        tail = step('Persist delivery receipts', WORKFLOW)
+        self.assertIn("steps.publication-state-verified.outputs.full-ready=='true'", tail)
+        for writer in ('critical-retry', 'publish', 'deme-live'):
+            self.assertIn("steps." + writer + ".outcome=='skipped'", tail)
+        self.assertIn('checkpoint_authority_eligibility_v1.py', tail)
+        self.assertIn("steps.delivery-state.outputs.ready=='true'", step('Save state', WORKFLOW))
+        self.assertIn('state.tgz.gpg', step('Save state', WORKFLOW))
+
+
 class CompletePublicationProofTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -242,6 +334,25 @@ class CompletePublicationProofTests(unittest.TestCase):
 
 
 class CompleteRestoreEquivalenceTests(unittest.TestCase):
+    def test_inventory_keeps_nested_paths_modes_and_empty_dirs_and_rejects_links(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            nested = root / '履歴'
+            empty = nested / '.empty'
+            empty.mkdir(parents=True)
+            empty.chmod(0o750)
+            file = nested / '.saved'
+            file.write_bytes(b'lock')
+            file.chmod(0o640)
+            inventory = checkpoint.snapshot_state(root)
+            self.assertEqual(inventory['files'], {'履歴/.saved': {
+                'sha256': hashlib.sha256(b'lock').hexdigest(), 'size': 4, 'mode': 0o640}})
+            self.assertEqual(inventory['directories'],
+                             {'履歴': nested.stat().st_mode & 0o7777, '履歴/.empty': 0o750})
+            (root / 'alias').symlink_to(nested, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'FILE_TYPE'):
+                checkpoint.snapshot_state(root)
+
     def exercise(self, same_day):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
