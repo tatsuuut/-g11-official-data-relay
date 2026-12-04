@@ -306,7 +306,8 @@ def market_hold_observation(store, host, now):
         finished = datetime.fromisoformat(state['finished'])
         if finished.utcoffset() == timedelta(hours=9) and started <= finished <= now:
             row['reason'] = 'RECORDED_HTTP_' + str(status)
-    elif status == 200 and until == started + timedelta(seconds=90):
+    elif status == 200 and timedelta(seconds=89) <= until - started <= timedelta(seconds=90):
+        # BOATCAST packet writes 'next' and 'started' using two successive clock reads.
         sid = state.get('source')
         pattern = (r'(?:odds3t-boatcast|boatcast-preview-(?:tkz|stt|sui|str3))'
                    if host == BOATCAST else r'odds3t-omura')
@@ -322,6 +323,77 @@ def market_hold_observation(store, host, now):
                     and started <= finished <= now):
                 row['reason'] = 'VERIFIED_200_SPACING'
     return row
+
+
+def retry_held_market(runner, day, acquisition, result, markets):
+    """Spend the unused native market slot once the existing shared hold expires."""
+    rows = result.get('STADIUM_MARKETS') or {}
+    report = result.get('LIVE_SOURCE_FAILOVER') or {}
+    if (acquisition.get('ACQUIRED') != [] or len(rows) != 1
+            or report.get('MARKET_ATTEMPT_LIMIT') != 1
+            or report.get('STATUS') != 'ALTERNATE_INPUTS_CHECKED'):
+        return
+    key, row = next(iter(rows.items()))
+    # No approved second odds source exists for non-Omura races today. Keep
+    # Omura's multiple-provider rotation and concurrent race selection intact.
+    if (not isinstance(row, dict) or row.get('status') != 'ALL_ALTERNATE_PROVIDERS_PAUSED'
+            or row.get('sources') != [BOATCAST] or report.get('ELIGIBLE_ODDS3T') != [key]
+            or any(k != key for k in report.get('ELIGIBLE_BEFOREINFO', []))):
+        return
+    previews = result.get('INDEPENDENT_PREVIEWS') or {}
+    if any(not isinstance(v, dict) or v.get('status') != 'INPUT_UNAVAILABLE' for v in previews.values()):
+        return
+    store, clock = runner.store, runner.client.clock
+    now = clock()
+    ledger = store.ledger.state()
+    national_release = ledger.get('PAUSE_UNTIL', {}).get(NATIONAL)
+    if (ledger.get('STOPPED') is not False or ledger.get('ACTIVE_REQUEST') is not None
+            or national_release is None or now >= national_release
+            or now.utcoffset() != timedelta(hours=9) or now.date().isoformat() != day):
+        return
+    morning = store.load_verified_snapshot('morning','official-day-input')
+    plan = morning['SNAPSHOT']['PAYLOAD']
+    if plan['OPERATIONAL_DATE_JST'] != day:
+        return
+    tasks = [t for t in plan['PREDEADLINE_PLAN'] if t['RACE_KEY'] == key and t['KIND'] == 'ODDS3T']
+    if len(tasks) != 1 or tasks[0]['SOURCE_ID'] != 'odds3t-' + key:
+        return
+    cutoff = datetime.fromisoformat(tasks[0]['MUST_FINISH_BEFORE_JST'])
+    statepath = store.root/'g11/published-preview-state'/BOATCAST/'host.json'
+    raw = statepath.read_bytes()
+    state = json.loads(raw)
+    release = datetime.fromisoformat(state['next'])
+    started = datetime.fromisoformat(state['started'])
+    # Use the native venue-market cutoff, including on wake after scheduler delay.
+    last_start = cutoff - timedelta(seconds=10)
+    # A bare lease with an unknown transport outcome is still authoritative
+    # until 'next'. Only its ordinary 90-second pacing interval is eligible.
+    if (state.get('host') != BOATCAST or state.get('status') not in (None, 200)
+            or started > now or not timedelta(seconds=89) <= release-started <= timedelta(seconds=90)
+            or not now < release < national_release or release >= last_start):
+        return
+    _, eligible, _ = runner._formal_prediction_scope(morning, failure_prefix='LIVE_FAILOVER_SCOPE')
+    if any(t['RACE_KEY'] != key and t['RACE_KEY'] in eligible
+           and t['KIND'] in ('BEFOREINFO','ODDS3T')
+           and now < datetime.fromisoformat(t['MUST_FINISH_BEFORE_JST']) <= cutoff
+           for t in plan['PREDEADLINE_PLAN']):
+        return
+    delay = (release-clock()).total_seconds()
+    if delay > 0:
+        runner.sleeper(delay)
+    wake = clock()
+    current = store.ledger.state()
+    if (current.get('STOPPED') is not False or current.get('ACTIVE_REQUEST') is not None
+            or current.get('PAUSE_UNTIL', {}).get(NATIONAL) != national_release
+            or wake < release or wake >= national_release or wake >= last_start
+            or statepath.read_bytes() != raw):
+        return
+    # The native collector reacquires both leases and repeats withdrawal,
+    # cutoff, existing-save and provider checks before its sole HTTP attempt.
+    retry = markets.capture_due(runner, max_requests=1, race_keys={key}, allow_missing=True)
+    if key in retry:
+        rows[key] = retry[key]
+    print('G11_HELD_MARKET_RECHECK=' + key, flush=True)
 
 
 def report_market_holds(runner, day, result):
@@ -417,13 +489,25 @@ def context(day):
                 setattr(owner,name,before)
     @wraps(original)
     def capture_with_evidence(runner, acquisition):
+        capture_started = runner.client.clock()
         result = capture(runner, acquisition)
         result = wait_for_idle_fallback(runner, day, acquisition, original, result)
+        try:
+            from predeadline_capture_diagnostics_v1 import report_preview_priority
+            report_preview_priority(runner.store.root, day,
+                                    result.get('LIVE_SOURCE_FAILOVER', {}).get('ELIGIBLE_BEFOREINFO'),
+                                    capture_started, runner.client.clock())
+        except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
         try:
             report_market_holds(runner, day, result)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             # Evidence is optional. Preserve the native result and its hold.
             pass
+        try:
+            retry_held_market(runner, day, acquisition, result, modules['venue_market_v1'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print('G11_HELD_MARKET_RECHECK_DEFERRED=' + type(exc).__name__, flush=True)
         return result
 
     live.capture = capture_with_evidence
