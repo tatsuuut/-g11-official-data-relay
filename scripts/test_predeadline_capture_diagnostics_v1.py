@@ -1,6 +1,7 @@
 """Saved-result diagnostics expose classified outcomes, never prediction content."""
 from contextlib import redirect_stdout
 from copy import deepcopy
+from datetime import datetime, timedelta
 import io
 import json
 from pathlib import Path
@@ -76,6 +77,52 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(diagnostic.safe_code('CURRENT_P3_SECRET_123'), 'CURRENT_P3_VALIDATION_FAILED')
         self.assertNotIn('SECRET', diagnostic.safe_code('CURRENT_P3_SECRET_123'))
         self.assertEqual(diagnostic.safe_code('ARBITRARY_UPPERCASE_SECRET'), 'UNCLASSIFIED')
+
+    def test_preview_rejection_preserves_only_reviewed_rule_names(self):
+        value = result()
+        preview = value['ACQUISITION']['INDEPENDENT_PREVIEWS']
+        for reason in ('PREVIEW_WINDOW', 'PREVIEW_RACER', 'PREVIEW_DEADLINE_CHANGED',
+                       'BOATCAST_PREVIEW_CARD_MORNING_IDENTITY',
+                       'NO_FRESH_PUBLISHED_PREVIEW_OR_HOST_COOLDOWN'):
+            with self.subTest(reason=reason):
+                preview[RACE] = {'status': 'INPUT_UNAVAILABLE', 'reason': reason}
+                row = diagnostic.summarize(value, DAY)['independent_previews'][0]
+                self.assertEqual(row['reason'], reason)
+                self.assertFalse(row['snapshot_present'])
+        for prefix in ('PREVIEW_', 'BOATCAST_PREVIEW_'):
+            private = prefix + 'RACER_PRIVATE_TOKEN'
+            self.assertEqual(diagnostic.safe_code(private), prefix + 'VALIDATION_FAILED')
+
+    def test_boatcast_priority_reports_only_decisions_in_current_attempt(self):
+        start = datetime.fromisoformat(DAY + 'T17:58:00+09:00')
+        end = start + timedelta(seconds=10)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / 'g11' / 'boatcast-preview' / RACE / 'priority.json'
+            path.parent.mkdir(parents=True)
+            for seconds, reason, expected in [
+                    (-1, 'MISSING_VERIFIED_MARKET', False),
+                    (0, 'MISSING_VERIFIED_MARKET', False),
+                    (1, 'MISSING_VERIFIED_MARKET', True),
+                    (1, 'UNVERIFIED_MARKET_ValueError', True),
+                    (11, 'MISSING_VERIFIED_MARKET', False),
+                    (1, 'ARBITRARY_SECRET', False)]:
+                with self.subTest(seconds=seconds, reason=reason):
+                    row = {'CHECKED_AT_JST': (start + timedelta(seconds=seconds)).isoformat(),
+                           'STATUS': 'DEFERRED_ODDS_PRIORITY', 'REASON': reason,
+                           'PENDING_RACE_KEYS': [RACE]}
+                    raw = json.dumps(row).encode()
+                    path.write_bytes(raw)
+                    output = io.StringIO()
+                    with redirect_stdout(output):
+                        diagnostic.report_preview_priority(root, DAY, [RACE], start, end)
+                    self.assertEqual(path.read_bytes(), raw)
+                    self.assertEqual(bool(output.getvalue()), expected)
+                    if expected:
+                        observed = json.loads(output.getvalue().split('=', 1)[1])
+                        self.assertEqual(observed['status'], 'DEFERRED_ODDS_PRIORITY')
+                        self.assertEqual(observed['waiting_for_own_market'],
+                                         True if reason == 'MISSING_VERIFIED_MARKET' else None)
 
     def test_provider_status_and_snapshot_presence_have_closed_labels(self):
         summary = diagnostic.summarize(result(), DAY)

@@ -267,6 +267,10 @@ class HoldEvidenceTests(unittest.TestCase):
                 return adapter.market_hold_observation(store, adapter.BOATCAST, now)
             self.assertEqual(observed(200), {'host_hold_until_jst': end.isoformat(),
                                               'reason':'VERIFIED_200_SPACING'})
+            state.update(started=(start+timedelta(microseconds=8)).isoformat(),
+                         finished=(start+timedelta(seconds=1)).isoformat())
+            receipt['CAPTURED_AT_JST'] = state['finished']
+            self.assertEqual(observed(200)['reason'], 'VERIFIED_200_SPACING')
             receipt['SHA256'] = 'b' * 64
             self.assertEqual(observed(200)['reason'], 'UNKNOWN_HOLD')
             self.assertEqual(observed(403)['reason'], 'RECORDED_HTTP_403')
@@ -274,6 +278,62 @@ class HoldEvidenceTests(unittest.TestCase):
             state['next'] = now.isoformat()
             with self.assertRaisesRegex(ValueError, 'HOLD_WINDOW'):
                 observed(200)
+
+
+class MarketRecheckTests(unittest.TestCase):
+    def simulate(self, *, code=None, held_seconds=89, remaining=86, changed=False,
+                 other=False, acquired=False, preview=False, attempted=False, late=False):
+        with TemporaryDirectory() as folder:
+            start = datetime.fromisoformat(DAY+'T17:59:04+09:00')
+            release = start + timedelta(seconds=90)
+            current = [release - timedelta(seconds=held_seconds)]
+            end = release + timedelta(seconds=remaining)
+            path = Path(folder)/'g11/published-preview-state'/adapter.BOATCAST/'host.json'
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({'host':adapter.BOATCAST, 'started':start.isoformat(),
+                                        'next':release.isoformat(), 'status':code}))
+            key = '20261127-12-07'
+            tasks = [{'KIND':'ODDS3T','RACE_KEY':key,'SOURCE_ID':'odds3t-'+key,
+                      'MUST_FINISH_BEFORE_JST':end.isoformat()}]
+            if other:
+                tasks.append(dict(tasks[0], RACE_KEY='20261127-19-02',
+                                  MUST_FINISH_BEFORE_JST=(end-timedelta(seconds=1)).isoformat()))
+            ledger = {'PAUSE_UNTIL':{adapter.NATIONAL:end+timedelta(minutes=10)},
+                      'STOPPED':False,'ACTIVE_REQUEST':None}
+            store = NS(root=Path(folder), ledger=NS(state=lambda:ledger),
+                       load_verified_snapshot=lambda *_:{'SNAPSHOT':{'PAYLOAD':{
+                           'OPERATIONAL_DATE_JST':DAY,'PREDEADLINE_PLAN':tasks}}})
+            sleeps, calls = [], []
+            def sleep(seconds):
+                sleeps.append(seconds)
+                current[0] += timedelta(seconds=seconds + (80 if late else 0))
+                if changed:
+                    path.write_text('{}')
+            runner = NS(store=store, client=NS(clock=lambda:current[0]), sleeper=sleep,
+                        _formal_prediction_scope=lambda *a, **kw:(None,[t['RACE_KEY'] for t in tasks],None))
+            def capture(_runner, **kwargs):
+                calls.append((current[0], kwargs))
+                return {key:{'source':adapter.BOATCAST,'snapshot_sha256':'f'*64}}
+            result = {'LIVE_SOURCE_FAILOVER':{'STATUS':'ALTERNATE_INPUTS_CHECKED',
+                      'MARKET_ATTEMPT_LIMIT':1,'ELIGIBLE_ODDS3T':[key],'ELIGIBLE_BEFOREINFO':[key]},
+                      'STADIUM_MARKETS':{key:{'status':'INPUT_UNAVAILABLE' if attempted else
+                      'ALL_ALTERNATE_PROVIDERS_PAUSED','sources':[adapter.BOATCAST]}},
+                      'INDEPENDENT_PREVIEWS':{key:{'sha256':'a'*64} if preview else {'status':'INPUT_UNAVAILABLE'}}}
+            adapter.retry_held_market(runner, DAY, {'ACQUIRED':[key] if acquired else []}, result,
+                                      NS(capture_due=capture))
+            if calls:
+                self.assertEqual(calls,[(release,{'max_requests':1,'race_keys':{key},'allow_missing':True})])
+                self.assertIn('snapshot_sha256',result['STADIUM_MARKETS'][key])
+            return sleeps,len(calls)
+
+    def test_unused_slot_reopens_only_after_saved_hold(self):
+        self.assertEqual(self.simulate(),([89],1))
+        for code in (403,429):
+            self.assertEqual(self.simulate(code=code),([],0))
+        for case in ({'other':True},{'acquired':True},{'preview':True},{'attempted':True},{'remaining':59}):
+            self.assertEqual(self.simulate(**case),([],0))
+        self.assertEqual(self.simulate(changed=True),([89],0))
+        self.assertEqual(self.simulate(late=True),([89],0))
 
 
 class ScopeTests(unittest.TestCase):

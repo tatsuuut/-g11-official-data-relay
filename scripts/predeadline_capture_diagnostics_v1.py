@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -34,6 +34,35 @@ PRIMARY_ALREADY_SAVED ALTERNATE_ALREADY_SAVED VERIFIED_ALTERNATE_ALREADY_SAVED
 INDEPENDENT_PUBLISHED_PREVIEW INDEPENDENT_BOATCAST_PREVIEW
 OMURA_OFFICIAL_PUBLISHED_MARKET BOATCAST_PUBLISHED_MARKET
 SEPARATE_WORKER_UNVERIFIED'''.split())
+# Exact validation rules emitted by each independent preview producer.
+# Unknown suffixes still use the coarse class below and never enter logs.
+PREVIEW_CODES = frozenset("""
+NO_FRESH_PUBLISHED_PREVIEW_OR_HOST_COOLDOWN
+PREVIEW_CHANGED_CONTENT PREVIEW_CONTENT_ID PREVIEW_COURSE PREVIEW_COURSE_SET
+PREVIEW_DAY_FORMAT PREVIEW_DEADLINE_CHANGED PREVIEW_EXPECTED_SNAPSHOT PREVIEW_HTTP
+PREVIEW_ICON_SCHEMA PREVIEW_LINEUP PREVIEW_MODEL_RECEIPT PREVIEW_MODEL_RECEIPT_COUNT
+PREVIEW_MODEL_RESPONSE_HASH PREVIEW_MODEL_SOURCE PREVIEW_MODEL_VENUE_ORIENTATION_UNAVAILABLE
+PREVIEW_MORNING_ENTRY_COUNT PREVIEW_NUMBER PREVIEW_PUBLISHER_TIME PREVIEW_PUBLISHER_TIME_MISSING
+PREVIEW_PUBLISHER_URL PREVIEW_RACE PREVIEW_RACER PREVIEW_RACE_ALREADY_SETTLED_OR_REFUND
+PREVIEW_RAW_RECEIPT PREVIEW_READBACK PREVIEW_READ_TIMEOUT PREVIEW_RESPONSE_SIZE_OR_TIME
+PREVIEW_ST PREVIEW_ST_SIGN PREVIEW_VENUE_LAYOUT PREVIEW_WEATHER PREVIEW_WINDOW
+PREVIEW_WIND_FROM PREVIEW_WIND_ICON PREVIEW_WIND_ICON_BINDING
+""".split())
+BOATCAST_PREVIEW_CODES = frozenset('BOATCAST_PREVIEW_' + suffix for suffix in """
+ACQUIRED_RECEIPT ACQUISITION_CLOCK CALM_DIRECTION CAPTURE_STATE CARD_COLUMNS
+CARD_MORNING_IDENTITY CHANGED_CONTENT CONTENT_ID COURSE_BOAT COURSE_PERMUTATION
+EXPECTED_SNAPSHOT HTTP_ORIGIN JST_CLOCK LATE_OR_OVERSIZED MODEL_BUNDLE
+MODEL_CAPTURE_CLOCK MODEL_RESOURCE_FIELDS MORNING_BOATS MORNING_CUTOFF_OR_ORIENTATION
+NUMBER_TEXT ODDS_PRIORITY_FUTURE_ALTERNATE ODDS_PRIORITY_FUTURE_PRIMARY
+ODDS_PRIORITY_MORNING ODDS_PRIORITY_PLAN_DUPLICATE ODDS_PRIORITY_SOURCE_ID ODDS_PRIORITY_TASK
+ORIGIN_URL PUBLISHED_SIX_ROWS PUBLISHER_TIMEZONE PUBLISHER_TIME_MISSING RACE_KEY
+RAW_ORIGIN READBACK READ_DEADLINE RESOURCE_RECEIPT RESOURCE_RECEIPT_COUNT RESOURCE_SET
+RESPONSE_BYTES RESPONSE_TEXT SAVED_DEADLINE SAVED_VENUE_ORIENTATION_UNAVAILABLE
+SNAPSHOT_CLOCKS SNAPSHOT_DAY SNAPSHOT_LAYOUT SNAPSHOT_PAYLOAD_FIELDS SNAPSHOT_RESOURCE_ROLE
+SNAPSHOT_SCHEMA SNAPSHOT_SOURCE_WINDOW SOURCE_CLOCK STATUS_HEADERS STT_CARD_IDENTITY
+STT_COLUMNS STT_TIMING TKZ_CARD_NAME TKZ_COLUMNS TKZ_START_SUMMARY TKZ_STT_START_MISMATCH
+TRANSACTION_BUDGET VENUE_LAYOUT WEATHER_FORMAT WEATHER_OBSERVED_IN_FUTURE WEATHER_ROWS WIND_COMPASS
+""".split())
 ERROR_CLASSES = {
     'CURRENT_P3_': 'CURRENT_P3_VALIDATION_FAILED',
     'FORMAL_': 'FORMAL_ADMISSION_FAILED',
@@ -70,7 +99,7 @@ def checked_day(value):
 def safe_code(value):
     if not isinstance(value, str) or CODE.fullmatch(value) is None:
         return 'UNCLASSIFIED'
-    if value in KNOWN_CODES:
+    if value in KNOWN_CODES or value in PREVIEW_CODES or value in BOATCAST_PREVIEW_CODES:
         return value
     # Exception suffixes may contain arbitrary data. Report only a closed
     # producer class, never any of that suffix, even when entirely uppercase.
@@ -81,6 +110,46 @@ def safe_code(value):
 def race_key(value, day):
     return (value if isinstance(value, str) and re.fullmatch(
         day.replace('-', '') + r'-(?:0[1-9]|1\d|2[0-4])-(?:0[1-9]|1[0-2])', value) else None)
+
+
+def report_preview_priority(store_root, day, selected, started, finished):
+    """Report the BOATCAST packet decision recorded during this capture only."""
+    if not isinstance(selected, list):
+        return
+    for key in selected:
+        if race_key(key, day) is None:
+            continue
+        path = store_root / 'g11' / 'boatcast-preview' / key / 'priority.json'
+        try:
+            if not path.is_file() or path.stat().st_size > 16_384:
+                continue
+            decision = json.loads(path.read_bytes())
+            checked = datetime.fromisoformat(decision['CHECKED_AT_JST'])
+            if (not all(t.utcoffset() == timedelta(hours=9) for t in (started, checked, finished))
+                    or not started < checked <= finished or checked.date().isoformat() != day
+                    or decision['STATUS'] != 'DEFERRED_ODDS_PRIORITY'):
+                continue
+            reason = decision['REASON']
+            if reason == 'MISSING_VERIFIED_MARKET':
+                pending = decision['PENDING_RACE_KEYS']
+                if not isinstance(pending, list) or not pending or any(
+                        race_key(item, day) is None for item in pending):
+                    continue
+                waits_for_this_race = key in pending
+            elif reason in ('UNVERIFIED_MARKET_ValueError', 'UNVERIFIED_MARKET_KeyError',
+                            'UNVERIFIED_MARKET_TypeError', 'UNVERIFIED_MARKET_OSError',
+                            'UNVERIFIED_MARKET_PipelineError'):
+                reason = 'UNVERIFIED_MARKET'
+                waits_for_this_race = None
+            else:
+                continue
+            print('G11_BOATCAST_PREVIEW_DECISION=' + json.dumps({
+                'race_key': key, 'provider': 'BOATCAST', 'status': 'DEFERRED_ODDS_PRIORITY',
+                'checked_at_jst': checked.isoformat(), 'reason': reason,
+                'waiting_for_own_market': waits_for_this_race,
+            }, sort_keys=True), flush=True)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue
 
 
 def records(value, day):
