@@ -8,7 +8,7 @@ on:
       - scripts/predeadline_watchdog_v1.py
       - .github/workflows/g11-predeadline-critical-watchdog.yml
   workflow_run:
-    workflows: ["runtime sync", "runtime completion dispatch"]
+    workflows: ["runtime sync", "runtime completion dispatch", "LIVE-predeadline-*"]
     types: [completed]
   schedule:
     # Independent MORNING recovery at 06:22–07:32 JST.
@@ -38,7 +38,10 @@ jobs:
       github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
       inputs.morning_handoff_day == '' &&
       !(github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]')) &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure')
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure' ||
+       (github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.display_title, 'LIVE-predeadline-')))
     concurrency:
       group: g11-predeadline-critical-watchdog
       cancel-in-progress: false
@@ -58,6 +61,12 @@ jobs:
         run: python3 scripts/audit_public_surface.py
       - name: Recover absent critical checkpoint without a model runtime
         id: checkpoint
+        run: python3 scripts/predeadline_watchdog_v1.py
+      - name: Resume normal LIVE after scope timeout ${{ steps.checkpoint.outputs.scope_timeout_run }}
+        if: steps.checkpoint.outputs.scope_timeout_run != ''
+        env:
+          G11_SCOPE_TIMEOUT_RUN: ${{ steps.checkpoint.outputs.scope_timeout_run }}
+          G11_SCOPE_AUTHORITY: ${{ steps.checkpoint.outputs.scope_timeout_authority }}
         run: python3 scripts/predeadline_watchdog_v1.py
       - name: Check official input availability independently of checkpoint success
         if: ${{ !cancelled() && steps.checkpoint.outputs.official_input_day != '' }}

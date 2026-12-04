@@ -6,6 +6,7 @@ the existing authority, source and LOCK hash checks still run after restoration.
 from __future__ import annotations
 
 import gzip
+import hashlib
 from contextlib import contextmanager
 import os
 from pathlib import Path, PurePosixPath
@@ -42,6 +43,31 @@ def gzip_stream(archive, decompressor):
             child.wait()
 
 
+class IndexedTar(tarfile.TarFile):
+    """Hash regular members as their authenticated bytes are written to staging."""
+    def makefile(self, member, targetpath):
+        if member.sparse is not None:
+            # Keep the standard sparse writer; inventory reads its logical bytes.
+            return super().makefile(member, targetpath)
+        digest = hashlib.sha256()
+        self.fileobj.seek(member.offset_data)
+        remaining = member.size
+        with open(targetpath, 'xb') as output:
+            while remaining:
+                size = min(remaining, 256 * 1024)
+                data = self.fileobj.read(size)
+                if len(data) != size:
+                    raise tarfile.ReadError('unexpected end of data')
+                output.write(data)
+                digest.update(data)
+                remaining -= size
+        self.member_digest = digest.hexdigest()
+
+
+def file_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def extract_complete_state(archive: Path, destination: Path, *, decompressor='auto', inventory_path=None) -> None:
     archive, destination = Path(archive), Path(destination).absolute()
     if destination.is_symlink() or (destination.exists() and
@@ -53,6 +79,7 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
     staging = Path(tempfile.mkdtemp(prefix='.g11-state-extract-', dir=destination.parent))
     seen: set[str] = set()
     count = 0
+    extracted = {}
 
     def checked_members(handle):
         nonlocal count
@@ -68,10 +95,15 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
             seen.add(name)
             count += 1
             yield member
+            # extractall resumes this generator after applying the file mode
+            # and mtime. The private staging tree is still unpublished.
+            if inventory_path is not None and member.isfile() and member.sparse is None:
+                extracted[name] = (file_identity((staging / path).stat()), handle.member_digest)
 
     try:
         with gzip_stream(archive, decompressor) as compressed:
-            with tarfile.open(fileobj=compressed, mode='r|') as handle:
+            reader = IndexedTar if inventory_path is not None else tarfile.TarFile
+            with reader.open(fileobj=compressed, mode='r|', bufsize=256 * 1024) as handle:
                 handle.extractall(staging, members=checked_members(handle), filter='data')
             # tar stops at its end marker; also consume the gzip footer/CRC.
             while compressed.read(1024 * 1024):
@@ -91,8 +123,15 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
           f'DECOMPRESSOR={"IGZIP" if decompressor != "python" and shutil.which("igzip") else "PYTHON"}')
     if inventory_path is not None:
         try:
-            from encrypt_runtime_state_v1 import save_base_inventory
-            save_base_inventory(destination, inventory_path)
+            from encrypt_runtime_state_v1 import file_sha, save_base_inventory
+
+            def extracted_sha(path, info):
+                entry = extracted.get(path.relative_to(destination).as_posix())
+                if entry and entry[0] == file_identity(info):
+                    return entry[1]
+                return file_sha(path)
+
+            save_base_inventory(destination, inventory_path, digest_file=extracted_sha)
         except (OSError, ValueError):
             Path(inventory_path).unlink(missing_ok=True)
             print('G11_DELTA_BASE_INDEX=UNAVAILABLE_FULL_CHECKPOINT_RETAINED')

@@ -81,7 +81,9 @@ class ReplayTests(unittest.TestCase):
         saved_cipher = recovery.CIPHER.read_bytes()
         proof = self.inspect()
         self.assertEqual(proof['base_key'], self.fixture.base_key)
-        recovery.replay(DAY, self.fixture.base_key)
+        with patch.object(checkpoint, 'snapshot_state', wraps=checkpoint.snapshot_state) as snapshots:
+            recovery.replay(DAY, self.fixture.base_key)
+        self.assertEqual(snapshots.call_count, 2)  # complete physical base + reconstructed target
         self.assertEqual(checkpoint.snapshot_state(recovery.ROOT), checkpoint.snapshot_state(self.fixture.target))
         self.assertEqual((recovery.OUT/'base-inventory.json').read_bytes(), saved_index)
         self.assertEqual(recovery.CIPHER.read_bytes(), saved_cipher)

@@ -86,6 +86,36 @@ class StateRestoreTests(unittest.TestCase):
         self.assertEqual(snapshot(old), snapshot(self.dest))
         self.assertEqual(snapshot(source), snapshot(self.dest))
 
+    def test_complete_inventory_hashes_cold_history_during_extraction(self):
+        # Exercise an old archive without explicit parent entries, plus the
+        # active LOCK, morning authority, pause and model needed by later phases.
+        rows = [('store/archives/daily-research-2026-12-03.json.gz', os.urandom(900_000)),
+                ('store/g11/p3-confidence-research/race-models/versions/old', b'old'),
+                ('store/g11/p3-confidence-research/race-models/current', b'current'),
+                ('daily-runtime/2026-12-04/authority.json', b'authority'),
+                ('store/snapshots/predeadline/one', b'original ticket order'),
+                ('store/input-pause', b'keep pause'), ('empty', b'')]
+        self.archive_members([self.member(n, v) for n, v in rows])
+        index = self.root / 'index.json'
+        with patch.object(archive, 'file_sha', side_effect=AssertionError('redundant file read')):
+            restore.extract_complete_state(self.archive, self.dest, inventory_path=index)
+        self.assertEqual(json.loads(index.read_bytes())['inventory'], archive.snapshot_state(self.dest))
+        for name, expected in rows:
+            self.assertEqual((self.dest/name).read_bytes(), expected)
+
+    def test_inventory_rehashes_a_modified_extracted_inode(self):
+        self.archive_members([self.member('store/LOCK', b'original')])
+        index = self.root / 'index.json'
+        save = archive.save_base_inventory
+        def change_before_index(root, path, **kwargs):
+            other = root / 'replacement'
+            other.write_bytes(b'modified')
+            os.replace(other, root/'store/LOCK')
+            return save(root, path, **kwargs)
+        with patch.object(archive, 'save_base_inventory', side_effect=change_before_index):
+            restore.extract_complete_state(self.archive, self.dest, inventory_path=index)
+        self.assertEqual(json.loads(index.read_bytes())['inventory'], archive.snapshot_state(self.dest))
+
     def test_late_unsafe_member_leaves_destination_empty(self):
         for name, kind in [('../escape', tarfile.REGTYPE), ('/escape', tarfile.REGTYPE),
                            ('link', tarfile.SYMTYPE), ('hard', tarfile.LNKTYPE),

@@ -45,7 +45,7 @@ jobs:
       github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
       inputs.phase != 'repair-20260928' && vars.G11_RELAY_ENABLED == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -69,7 +69,7 @@ jobs:
     needs: operational-day-scope
     name: ${{github.event_name == 'workflow_dispatch' && (inputs.phase == 'predeadline' || inputs.phase == 'night' || inputs.phase == 'night-transport') && format('LIVE-{0}-{1}', inputs.phase, inputs.operational_date) || 'runtime'}}
     if: >-
-      needs.operational-day-scope.outputs.skip != 'true' &&
+      needs.operational-day-scope.outputs.skip == 'false' &&
       github.repository_id == '1367703708' &&
       github.ref == 'refs/heads/main' &&
       inputs.phase != 'repair-20260928' &&

@@ -1,5 +1,12 @@
 """Fault injection for missing scheduler and failed self-chain."""
-from datetime import datetime
+from datetime import datetime, timedelta
+from contextlib import ExitStack
+from pathlib import Path
+import copy
+import os
+import tempfile
+import predeadline_watchdog_v1 as W
+from daily_runtime_delivery_v1 import ORIGIN
 import unittest
 from subprocess import CalledProcessError
 from urllib.error import HTTPError
@@ -11,6 +18,145 @@ from predeadline_watchdog_v1 import (_last_deadline, decide, main,
     runner_retry_decision, morning_watchdog_decision,
     morning_predeadline_handoff_decision, RUNNER_NOT_ACQUIRED,
     morning_arm_plan, arm_morning_handoff, REPOSITORY)
+
+
+SCOPE_NOW = datetime.fromisoformat("2026-12-04T10:29:00+09:00")
+SCOPE_DAY = "2026-12-04"
+SCOPE_TITLE = "LIVE-predeadline-" + SCOPE_DAY
+SCOPE_RID = 47239381384
+
+
+class ScopeTimeoutTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.run = dict(id=SCOPE_RID, run_number=18026, display_title=SCOPE_TITLE,
+                        created_at="2026-12-04T00:54:16Z", head_branch="main",
+                        event="workflow_dispatch", path=".github/workflows/g11-free-runner.yml",
+                        head_repository={"full_name": W.REPOSITORY}, run_attempt=1,
+                        status="completed", conclusion="cancelled")
+        self.old = {**self.run, "id": SCOPE_RID-1, "run_number": 18025, "conclusion": "success"}
+        self.jobs = {"total_count": 2, "jobs": [
+            {"id": 144727518808, "run_id": SCOPE_RID, "name": "operational-day-scope", "status": "completed",
+             "conclusion": "cancelled", "runner_id": 1000038427, "steps": []},
+            {"id": 123, "run_id": SCOPE_RID, "name": SCOPE_TITLE, "status": "completed",
+             "conclusion": "skipped", "runner_id": None, "steps": []}]}
+        self.annotation = [{"annotation_level": "failure", "path": ".github",
+                            "message": "The job has exceeded the maximum execution time of 2m0s"}]
+        self.feed = dict(operational_date_jst=SCOPE_DAY, stage="PREDEADLINE", status="PASS",
+            counts={"races": 1}, daily_runtime={"immutable": True, "operational_date_jst": SCOPE_DAY,
+                "authority_sha256": "a"*64}, canonical_authorities={"growth_p3": {
+                "status":"LOCKED", "app_readback_status": "PASS"}},
+            races=[{"deadline_jst": SCOPE_DAY+"T20:00:00+09:00"}])
+        self.runs = [self.run, self.old]
+        self.minus = False
+        self.calls = []
+        self.owned = False
+        tmp = self.stack.enter_context(tempfile.TemporaryDirectory())
+        self.output = Path(tmp)/"out"
+        self.stack.enter_context(mock.patch.dict(os.environ, {
+            "GITHUB_RUN_ID":"42", "GITHUB_OUTPUT":str(self.output), "GITHUB_RUN_ATTEMPT":"1",
+            "GH_TOKEN":"test","G11_SCOPE_AUTHORITY":"a"*64,"G11_APP_ORIGIN":ORIGIN}))
+        self.stack.enter_context(mock.patch.object(W, "_get", side_effect=self.read))
+        self.feed_get = self.stack.enter_context(mock.patch.object(W, "day_feed", return_value=self.feed))
+        self.exclusion = self.stack.enter_context(mock.patch.object(W, "confirmed_excluded_day", return_value=False))
+        self.pause = self.stack.enter_context(mock.patch.object(W, "check_published_official_inputs", return_value=0))
+        self.active = self.stack.enter_context(mock.patch.object(W, "active_runtime_before_arm", return_value=False))
+        self.post = self.stack.enter_context(mock.patch.object(W, "_post"))
+
+    def read(self, url, token):
+        self.calls.append(url)
+        if f"/runs/{SCOPE_RID}/jobs?" in url: return self.jobs
+        if "/annotations?" in url: return self.annotation
+        if "/workflows/g11-free-runner.yml/runs?" in url:
+            return {"total_count":len(self.runs) + self.minus, "workflow_runs": self.runs}
+        if "/workflows/g11-predeadline-critical-watchdog.yml/runs?" in url:
+            return {"total_count":2,"workflow_runs":[{"id":42,"head_branch":"main"},{"id":41,"head_branch":"main"}]}
+        if "/runs/41/jobs?" in url:
+            steps = [{"name":"Resume normal LIVE after scope timeout "+str(SCOPE_RID),
+                      "status":"completed", "conclusion":"failure"}] if self.owned else []
+            return {"total_count":1,"jobs":[{"steps":steps}]}
+        self.fail(url)
+
+    def repair(self, *, commit=False, at=SCOPE_NOW):
+        return W.recover_scope_timeout(self.run, SCOPE_NOW, "token", W.REPOSITORY, ORIGIN,
+                                       clock=lambda: at, commit=commit)
+
+    def test_actual_scope_timeout_and_five_minute_variant(self):
+        self.jobs["jobs"][1]["name"] = ("github.event_name == 'workflow_dispatch' && "
+            "(inputs.phase == 'predeadline' || inputs.phase == 'night' || inputs.phase == 'night-transport') "
+            "&& format('LIVE-{0}-{1}', inputs.phase, inputs.operational_date) || 'runtime'")
+        self.assertEqual(self.repair(), "DISPATCH_STEP_ARMED")
+        self.assertIn(f"scope_timeout_run={SCOPE_RID}", self.output.read_text())
+        self.assertIn("scope_timeout_authority="+"a"*64, self.output.read_text())
+        self.post.assert_not_called()
+        self.annotation[0]["message"] = "The job has exceeded the maximum execution time of 5m0s"
+        self.assertEqual(self.repair(commit=True), "DISPATCH_ACCEPTED")
+        self.post.assert_called_once_with(
+            f"https://api.github.com/repos/{W.REPOSITORY}/actions/workflows/g11-free-runner.yml/dispatches",
+            "token", {"ref":"main","inputs":{"phase":"predeadline","operational_date":SCOPE_DAY}})
+
+    def test_incomplete_manual_cancel_foreign_timeouts_never_authorize(self):
+        for annotation in ([], [{"annotation_level":"failure","path":".github","message":"The operation was canceled."}],
+                           [{**self.annotation[0], "path":"src/custom"}],
+                           [{**self.annotation[0], "annotation_level":"warning"}]):
+            with self.subTest(annotation=annotation):
+                save, self.annotation = self.annotation, annotation
+                self.assertEqual(self.repair(), "TIMEOUT_NOT_PROVED")
+                self.annotation = save
+        self.jobs["total_count"] = 3
+        with self.assertRaisesRegex(ValueError, "JOBS_INCOMPLETE"): self.repair()
+        self.post.assert_not_called()
+
+    def test_wrong_run_or_runtime_touched(self):
+        for changes in ({"conclusion":"failure"}, {"display_title":"LIVE-predeadline-"},
+                        {"run_attempt":2}, {"head_branch":"dev"}, {"event":"push"},
+                        {"head_repository":{"full_name":"fork/fork"}},
+                        {"created_at":"2026-12-03T00:00:00Z"}):
+            self.assertIsNone(W.cancelled_scope_job({**self.run,**changes}, self.jobs, SCOPE_NOW, W.REPOSITORY))
+        for changes in ({"conclusion":"success"},{"runner_id":23},{"run_id":SCOPE_RID-1},
+                        {"steps":[{"name":"Restore private checkpoint"}]},{"name":"unrecognized"}):
+            jobs=copy.deepcopy(self.jobs); jobs["jobs"][1].update(changes)
+            self.assertIsNone(W.cancelled_scope_job(self.run, jobs, SCOPE_NOW, W.REPOSITORY))
+
+    def test_fresh_checks_preserve_holds_and_superseding_work(self):
+        self.assertEqual(self.repair(), "DISPATCH_STEP_ARMED")
+        self.pause.return_value=1
+        self.assertEqual(self.repair(commit=True),"OFFICIAL_INPUT_HELD")
+        self.pause.return_value=0; self.active.return_value=True
+        self.assertEqual(self.repair(commit=True),"ACTIVE_RUNTIME")
+        self.active.return_value=False; self.runs.insert(0,{**self.run,"id":SCOPE_RID+1,"conclusion":"success"})
+        self.assertEqual(self.repair(commit=True),"ACTIVE_OR_SUPERSEDED")
+        self.runs.pop(0); self.old["conclusion"]="cancelled"
+        self.assertEqual(self.repair(commit=True),"REPEATED_CANCELLATION")
+        self.exclusion.return_value=True
+        self.assertEqual(self.repair(commit=True),"EXCLUDED_DAY")
+        self.post.assert_not_called()
+
+    def test_binding_age_and_final_deadline(self):
+        self.assertEqual(self.repair(at=SCOPE_NOW.replace(hour=20)),"NIGHT_HANDOFF")
+        self.assertEqual(self.repair(at=SCOPE_NOW+timedelta(days=1)),"OUTSIDE_WINDOW")
+        self.feed["daily_runtime"]["authority_sha256"]="b"*64
+        with self.assertRaisesRegex(ValueError,"MORNING_ARM_AUTHORITY"): self.repair(commit=True)
+        self.feed_get.return_value={"stage":"NIGHT"}
+        self.assertEqual(self.repair(commit=True),"NO_ACTIVE_DAY")
+        self.post.assert_not_called()
+
+    def test_ambiguous_post_requires_hold_even_on_next_trigger(self):
+        self.assertEqual(self.repair(),"DISPATCH_STEP_ARMED")
+        self.post.side_effect=TimeoutError
+        with self.assertRaises(TimeoutError): self.repair(commit=True)
+        self.owned=True
+        self.assertEqual(self.repair(),"DISPATCH_ALREADY_ATTEMPTED")
+        self.assertEqual(self.post.call_count,1)
+
+    def test_missing_history_and_manual_retry_fail_closed(self):
+        self.minus=1
+        with self.assertRaisesRegex(ValueError,"HISTORY_INCOMPLETE"): self.repair()
+        self.minus=False
+        with mock.patch.dict(os.environ,{"GITHUB_RUN_ATTEMPT":"2"}):
+            self.assertEqual(self.repair(),"DISPATCH_ALREADY_ATTEMPTED")
+        self.post.assert_not_called()
 
 
 class OfficialInputWatchdogTests(unittest.TestCase):
@@ -308,7 +454,7 @@ class WatchdogTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *args): return None
 
-        with mock.patch.dict("os.environ", {"GH_TOKEN": "test", "GITHUB_REPOSITORY": "tatsuuut/-g11-official-data-relay",
+        with mock.patch("predeadline_watchdog_v1.check_published_official_inputs", return_value=0), mock.patch.dict("os.environ", {"GH_TOKEN": "test", "GITHUB_REPOSITORY": "tatsuuut/-g11-official-data-relay",
                                           "G11_APP_ORIGIN": "https://example.invalid"}), \
              mock.patch("predeadline_watchdog_v1._get", side_effect=get), \
              mock.patch("predeadline_watchdog_v1.urlopen", return_value=Accepted()) as post:

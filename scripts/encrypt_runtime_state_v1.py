@@ -38,7 +38,7 @@ def file_sha(path):
     return digest.hexdigest()
 
 
-def snapshot_state(root):
+def snapshot_state(root, *, digest_file=None):
     root = Path(root)
     require(root.is_dir() and not root.is_symlink(), 'ROOT')
     files, directories = {}, {}
@@ -47,7 +47,8 @@ def snapshot_state(root):
         name = path.relative_to(root).as_posix()
         require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode), 'FILE_TYPE')
         if stat.S_ISREG(info.st_mode):
-            files[name] = {'sha256': file_sha(path), 'size': info.st_size, 'mode': stat.S_IMODE(info.st_mode)}
+            checksum = digest_file(path, info) if digest_file is not None else file_sha(path)
+            files[name] = {'sha256': checksum, 'size': info.st_size, 'mode': stat.S_IMODE(info.st_mode)}
         else:
             directories[name] = stat.S_IMODE(info.st_mode)
     return {'files': files, 'directories': directories}
@@ -67,9 +68,9 @@ def atomic_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
-def save_base_inventory(root, path):
+def save_base_inventory(root, path, *, digest_file=None):
     # Called only after authenticated complete extraction and before runtime work.
-    atomic_json(path, {'schema': DELTA_SCHEMA, 'inventory': snapshot_state(root)})
+    atomic_json(path, {'schema': DELTA_SCHEMA, 'inventory': snapshot_state(root, digest_file=digest_file)})
 
 
 def checkpoint_day(key):
@@ -332,6 +333,12 @@ def apply_delta(archive_path, root, *, day, checkpoint_key, base_cipher):
     manifest = inspect_delta(archive_path, day=day, checkpoint_key=checkpoint_key)
     require(file_sha(base_cipher) == manifest['base_cipher_sha256'], 'BASE_CIPHER')
     require(snapshot_state(root) == manifest['base'], 'BASE_INVENTORY')
+    _apply_verified_delta(archive_path, root, manifest)
+
+
+def _apply_verified_delta(archive_path, root, manifest):
+    """Both callers verify the complete physical base, ciphertext and manifest first."""
+    day = manifest['day']
     if compact_manifest_stage(manifest) == 'warm':
         owner = json.loads((root / 'daily-runtime' / day / 'authority.json').read_bytes())
         with tarfile.open(archive_path, 'r:gz') as source:

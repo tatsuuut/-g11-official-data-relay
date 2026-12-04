@@ -205,7 +205,10 @@ def replay(day, base_key):
                 and owner.get('runtime_source_sha') == state['CRITICAL']['RUNTIME_SOURCE_SHA'] == proof['runtime_source_sha'],
                 'DAILY_AUTHORITY')
         _protected_base(manifest, owner)
-        checkpoint.apply_delta(archive, ROOT, day=day, checkpoint_key=proof['checkpoint_key'], base_cipher=CIPHER)
+        # _inspect authenticated this exact archive. REPLAY_BINDING and
+        # REPLAY_INVENTORY above already hashed the physical cipher and every
+        # base file. Still verify every reconstructed target byte before commit.
+        checkpoint._apply_verified_delta(archive, ROOT.absolute(), manifest)
     # apply_delta commits only after an exact complete target inventory check.
     # Do not replace the authenticated full base index with the replayed target.
     require(json.loads((ROOT / 'relay-state.json').read_bytes()) == state, 'TARGET_READBACK')
