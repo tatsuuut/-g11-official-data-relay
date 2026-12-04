@@ -33,14 +33,6 @@ runs:
       env:
         G11_PUBLIC_PROFILE: ${{ inputs.profile }}
       run: python3 "${G11_PUBLIC_RUNTIME_HELPERS}/public_python_runtime_v1.py" identity --profile "${G11_PUBLIC_PROFILE}"
-    - name: Restore only the exact public environment
-      if: inputs.enabled == 'true'
-      id: restored
-      continue-on-error: true
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: ${{ steps.identity.outputs.path }}
-        key: ${{ steps.identity.outputs.key }}
     - name: Validate the optional exact preparation identity
       if: inputs.prewarm-base-key != ''
       shell: bash
@@ -79,6 +71,15 @@ runs:
             cipher='.relay-cache/state.tgz.gpg')
         with open(os.environ['GITHUB_OUTPUT'],'a') as output:output.write('base_key='+key+'\n')
         PY
+    # Another runner can finish saving this exact environment while the base is prepared.
+    - name: Restore only the exact public environment
+      if: inputs.enabled == 'true'
+      id: restored
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ${{ steps.identity.outputs.path }}
+        key: ${{ steps.identity.outputs.key }}
     - name: Validate or rebuild pinned packages
       if: inputs.enabled == 'true'
       shell: bash

@@ -44,6 +44,19 @@ class NativeRestorePreparationTests(unittest.TestCase):
         self.assertIn("steps.prewarm-cache.outputs.cache-hit == 'true'",action)
 
 
+    def test_public_environment_is_checked_once_after_base_preparation(self):
+        action = (Path(__file__).resolve().parents[1] / '.github/actions/g11-public-python/action.yml').read_text()
+        identity = action.index('id: identity')
+        base = action.index('id: prepared-base')
+        restore_env = action.index('id: restored')
+        prepare_env = action.index('    - name: Validate or rebuild pinned packages')
+        self.assertLess(identity, base)
+        self.assertLess(base, restore_env)
+        self.assertLess(restore_env, prepare_env)
+        self.assertEqual(action.count('id: restored'), 1)
+        self.assertIn('key: ${{ steps.identity.outputs.key }}', action[restore_env:prepare_env])
+
+
 class StateRestoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

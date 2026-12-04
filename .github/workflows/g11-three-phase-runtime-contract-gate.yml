@@ -1143,11 +1143,17 @@ jobs:
           from pathlib import Path
           caller=Path('.github/workflows/g11-morning-odds-footprint-4bet-shadow-v1.yml').read_text()
           worker=Path('.g11-context-guard/.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert 'g11-wild4-shadow-lock-only.yml@8e224b3e88b51142e8d06b5523301a48259c4959' in caller
+          assert caller.count('uses: tatsuuut/-g11-official-data-relay/.github/workflows/g11-wild4-shadow-lock-only.yml@59776346e65a447e8e5b6d6b198248ef3dd9a26b') == 1
           assert '.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8' in worker
           # Compare the frozen worker after removing the exact reviewed additions.
           import hashlib
           warm_current=Path('.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
+          assert hashlib.sha256(warm_current.encode()).hexdigest() == '569b958d4f86bc798adfa5f79c80223b295bad894d91c8ccfeef350686e3b4be'
+          new_action='uses: tatsuuut/-g11-official-data-relay/.github/actions/g11-public-python@2d635e4c5311ef37ed5db99aff51415acfbf94e8'
+          old_action='uses: tatsuuut/-g11-official-data-relay/.github/actions/g11-public-python@e209d6f16ea046527e8571aeb7b5ec8d2de3622a'
+          assert warm_current.count(new_action) == 1
+          # Only the verified public-environment action pin may differ from the frozen worker.
+          warm_current=warm_current.replace(new_action, old_action)
           assert '.github/actions/g11-public-python@e209d6f16ea046527e8571aeb7b5ec8d2de3622a' in warm_current
           assert hashlib.sha256(warm_current.encode()).hexdigest() == '001f71c6b09f4b689221de0b179c14f7461c7b386d160638cf181202e6fab912'
           # Preserve the previous exact historical comparison in full, then
