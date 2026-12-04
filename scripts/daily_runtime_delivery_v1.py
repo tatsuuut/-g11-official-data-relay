@@ -433,7 +433,8 @@ def verify_night_readback(feed, readback, headers, checkpoint, authority):
             if field not in row or row[field] is None:
                 continue
             target = "mashiro_hot" if field == "p3_verification" and field not in actual else field
-            expected = hot.mashiro_hot(row[field]) if target == "mashiro_hot" else hot.project(field, row[field])
+            expected = (hot.mashiro_hot(row[field]) if target == "mashiro_hot" else
+                        hot.project(field, row[field], feed["operational_date_jst"]))
             require(hot.includes(actual.get(target), expected), "DAILY_SITE_RACE_READBACK:" + row["key"] + ":" + target)
     for field in hot.NIGHT_TOP:
         if field in feed:
@@ -763,7 +764,8 @@ def deliver(state: Path, feed_path: Path, origin: str, *, attempts=MAX_ATTEMPTS,
     Path(".relay-output").mkdir(exist_ok=True)
     incoming = json.loads(feed_path.read_bytes())
     day = incoming["operational_date_jst"]
-    require(type(critical_sequence_offset) is int and critical_sequence_offset in (0, 1)
+    require(type(critical_sequence_offset) is int and critical_sequence_offset in (0, 1, 2)
+            and (critical_sequence_offset != 2 or day >= '2026-12-05')
             and (not critical_sequence_offset or (incoming['stage'] == 'PREDEADLINE'
                  and not include_optional_inputs and day >= '2026-11-20')),
             'DAILY_CRITICAL_SEQUENCE_BINDING')
@@ -821,8 +823,8 @@ def deliver(state: Path, feed_path: Path, origin: str, *, attempts=MAX_ATTEMPTS,
                 if include_optional_inputs:
                     verified = hot.publish(feed_path, origin, optional_deme_projection(day))
                 else:
-                    # Reserve slot zero for the saved critical projection;
-                    # the regular update in this same run still uses slot one.
+                    # The critical, warm and later position readbacks have
+                    # distinct sequence numbers in this run.
                     verified = hot.publish(feed_path, origin, sequence_offset=critical_sequence_offset)
                 if verified is None:
                     readback, headers, raw = hot.fetch(origin + "/api/g11-feed?date=" + day)
@@ -1258,6 +1260,7 @@ if __name__ == "__main__":
                 raise SystemExit('OFFICIAL_RESULT_PUBLICATION_INCOMPLETE')
             from deme_research_delivery_v1 import optional_publish
             optional_publish(args.state_root, args.feed, args.origin)
+
 
 
 

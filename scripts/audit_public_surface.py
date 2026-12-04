@@ -37,6 +37,8 @@ ALLOWED_FILES = {
     "docs/independent-fallback-recovery-20261127.md",
     "scripts/compact_publication_checkpoint_v1.py",
     "scripts/test_compact_publication_checkpoint_v1.py",
+    "scripts/live_position_delivery_v1.py",
+    "scripts/test_live_position_delivery_v1.py",
     "scripts/compact_runtime_recovery_v1.py",
     "scripts/test_compact_runtime_recovery_v1.py",
     "scripts/test_compact_cancel_recovery_v1.py",
@@ -1125,7 +1127,8 @@ def main() -> int:
         # model, LOCK, promotion and learning implementations remain frozen.
         # The exact same-day exhibition source checkout adds transport only.
         # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
-        cap = (139_103 if name == ".github/workflows/g11-free-runner.yml" else
+        # Add only the frozen position collector call and checkpoint routing.
+        cap = (140_327 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")
@@ -1151,4 +1154,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "special-eight-site-compat":
         sys.exit(special_eight_site_compat(pathlib.Path(sys.argv[2])))
     sys.exit(main())
+
 
