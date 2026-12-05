@@ -454,7 +454,8 @@ class CurrentCompactWorkflowTests(unittest.TestCase):
         self.assertLess(decrypt.index("os.rename(root/'g11-prewarm-base'"),decrypt.index('apply_delta('))
         parent=(ROOT/'.github/workflows/g11-free-runner.yml').read_text()
         self.assertLess(parent.index('id: prewarm'),parent.index('name: Decrypt and validate restored state'))
-        self.assertIn('prewarm: ${{steps.prewarm.outputs.status}}',parent)
+        self.assertIn('prewarm: ${{steps.deferred-prewarm.outputs.status || steps.prewarm.outputs.status}}',parent)
+        self.assertLess(parent.index('id: authority'),parent.index('id: deferred-prewarm'))
 
 
 @unittest.skipUnless(os.environ.get('WILD4_PUBLICATION_SOURCE_PATH') and os.environ.get('WILD4_COMPACT_WORKFLOW_PATH'),

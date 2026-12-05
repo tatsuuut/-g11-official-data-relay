@@ -993,6 +993,31 @@ jobs:
           python3 -m unittest discover -s scripts -p test_critical_saved_publication_v1.py -q
           python3 -m unittest discover -s scripts -p test_saved_rescue_publication_v1.py -v
 
+      - name: Checkout exact previous NIGHT authority and rescue test reference
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
+          ref: d82ac5fc8aa785fdc68465f8264948113dc52c5a
+          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          path: .g11-missing-parent-reference
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            g11/relay/daily_runtime_authority_v1.py
+            g11/relay/delayed_morning_recovery_v1.py
+
+      - name: Verify nonformal missing MORNING lifecycle with the exact retained verifier
+        env:
+          PYTHONPATH: scripts
+          G11_AUTHORITY_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/relay/daily_runtime_authority_v1.py
+          G11_RESCUE_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/relay/delayed_morning_recovery_v1.py
+        run: |
+          set -euo pipefail
+          test -s "${G11_AUTHORITY_TEST_MODULE}"
+          test -s "${G11_RESCUE_TEST_MODULE}"
+          python3 -m unittest -q test_missing_morning_rescue_v1 test_missing_morning_bootstrap_integration_v1 test_missing_morning_continuation_v1 test_missing_morning_handoff_v1 test_missing_morning_workflow_v1
+
       - name: Checkout pinned rescue settlement source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

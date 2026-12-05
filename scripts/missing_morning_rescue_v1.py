@@ -29,6 +29,10 @@ SOURCE_MODULE = "g11/relay/daily_runtime_authority_v1.py"
 SITE = "https://g11-race-lab.higatatsunori2.chatgpt.site"
 INITIAL_DAY = "2026-12-05"
 INITIAL_APPROVED_SOURCE_SHA = "d82ac5fc8aa785fdc68465f8264948113dc52c5a"
+# Additional headroom for filesystem allocation, metadata and small temporary
+# artifacts. This admits the immediate independent copies, not every possible
+# later full encrypted checkpoint; ordinary checkpoint gates still apply.
+COPY_RESERVE_BYTES = 512 * 1024 * 1024
 _FILE_HASHES = {}
 _VERIFIED_PARENTS = {}
 
@@ -99,6 +103,30 @@ def inventory(root):
         if path.is_file():
             result[path.relative_to(root).as_posix()] = file_sha(path)
     return result
+
+
+def files_bytes(root, names):
+    """Count actual logical bytes of the already verified independent files."""
+    root = Path(root)
+    total = 0
+    for name in set(names):
+        path = root / relative(name)
+        file_sha(path)
+        total += path.stat().st_size
+    return total
+
+
+def require_copy_capacity(state, copy_bytes):
+    """Fail before copying; do not prune, link, or substitute retained state.
+
+    Leave 512 MiB plus 5% of the planned copy bytes for allocation/metadata and
+    small temporary files. This observes free space rather than reserving it;
+    an unrelated concurrent disk consumer can still make an OS write fail.
+    """
+    require(type(copy_bytes) is int and copy_bytes >= 0, "COPY_SIZE")
+    reserve = COPY_RESERVE_BYTES + (copy_bytes + 19) // 20
+    require(shutil.disk_usage(Path(state)).free >= copy_bytes + reserve,
+            "INSUFFICIENT_COPY_SPACE")
 
 
 def clock():
@@ -248,6 +276,8 @@ def audit_previous_night(state, parent_day, expected_source_sha):
             "morning_bound_files": len(daily.verify_locks(state, parent_day, "MORNING", exact=True)),
             "predeadline_bound_files": len(daily.verify_locks(state, parent_day, "PREDEADLINE", exact=True)),
             "model_files": len(owner["model_files"]), "required_files": len(required),
+            "required_bytes": files_bytes(state, required),
+            "model_bytes": files_bytes(state / "store", owner["model_files"]),
             "production_mutated": False, "prediction_executed": False, "site_write": False}
 
 
@@ -268,6 +298,10 @@ def preserve_previous_night(state, day, base_key, expected_source_sha):
     daily, owner, checkpoint, receipt, required = _verified_night(state, previous, expected_source_sha)
     destination = state / PARENT_ROOT / previous
     require(not destination.exists(), "PARENT_RETENTION_ALREADY_EXISTS")
+    # Preserve enough room for this full parent subset and the later isolated
+    # model copy before the existing reset removes any previous-day inputs.
+    require_copy_capacity(state, files_bytes(state, required)
+                          + files_bytes(state / "store", owner["model_files"]))
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".missing-parent-", dir=destination.parent))
     try:
@@ -300,9 +334,16 @@ def _parent(state, day):
     root = state / PARENT_ROOT / previous
     proof = read(root / "provenance.json")
     signed(proof, "provenance_sha256")
-    require(proof.get("schema") == PARENT_SCHEMA and proof.get("operational_date_jst") == day
+    require(day == INITIAL_DAY and proof.get("runtime_source_sha") == INITIAL_APPROVED_SOURCE_SHA
+            and proof.get("schema") == PARENT_SCHEMA and proof.get("operational_date_jst") == day
             and proof.get("parent_operational_date_jst") == previous
             and proof.get("immutable") is True, "PARENT_PROVENANCE")
+    created = datetime.fromisoformat(proof.get("created_at_jst", ""))
+    require(created.tzinfo is not None and created.utcoffset() == timedelta(hours=9)
+            and created.date().isoformat() == day and created.hour >= 8 and created <= clock()
+            and re.fullmatch(r"g11-state-v4-published-" + re.escape(previous)
+                             + r"-\d+(?:-\d+-checkpoint)?", proof.get("base_checkpoint_key", "")) is not None,
+            "PARENT_INITIAL_ADMISSION")
     observed = inventory(root)
     observed.pop("provenance.json", None)
     require(observed == proof.get("files"), "RETAINED_PARENT_CHANGED")
@@ -409,12 +450,22 @@ def freeze(state, day, source_sha, source_root, *, origin=SITE):
     root = state / "rescue"
     if (root / "boundary.json").exists():
         return verify_boundary(root, day, source_root=source_root)
+    require(initial_enabled(day), "EXPLICIT_INITIAL_ADMISSION_REQUIRED")
     require(not (root / "feed.json").exists() and not inventory(root / "store/snapshots"),
             "UNBOUND_RESCUE_DATA_EXISTS")
+    store = root / "store"
+    missing_models = []
+    for name, expected in owner["model_files"].items():
+        relative(name)
+        destination = store / name
+        if destination.exists():
+            require(file_sha(destination) == expected, "ISOLATED_MODEL_CONFLICT")
+        else:
+            missing_models.append(name)
+    require_copy_capacity(state, files_bytes(state / "store", missing_models))
     absence = _confirm_site_absence(origin, day, owner, proof)
     now = current_day(day)
     from g11.canonical.official_pipeline import OfficialArtifactStore
-    store = root / "store"
     if not (store / "manifest.json").exists():
         OfficialArtifactStore.initialize(store, day, None, now.isoformat())
     for name, expected in owner["model_files"].items():

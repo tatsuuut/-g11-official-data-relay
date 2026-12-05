@@ -84,6 +84,8 @@ def restore(day, base_key):
     (OUT / 'authenticated-base.json').unlink(missing_ok=True)
     root.mkdir(exist_ok=True)
     if not cipher.is_file():
+        from missing_morning_rescue_v1 import initial_enabled
+        require(not initial_enabled(day), 'MISSING_MORNING_FULL_CHECKPOINT_REQUIRED')
         return
     archive = Path(os.environ['RUNNER_TEMP']) / 'g11-relay-state.tgz'
     decrypt(cipher, archive)
@@ -92,6 +94,13 @@ def restore(day, base_key):
     if metadata_path.is_file():
         metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
         if metadata.get('OPERATIONAL_DATE_JST') != day:
+            # The separately admitted late rescue preserves the authenticated
+            # previous NIGHT BEFORE the existing reset removes its inputs.
+            # This creates no current-day canonical authority or prediction.
+            from missing_morning_rescue_v1 import initial_enabled, preserve_previous_night
+            if initial_enabled(day):
+                preserve_previous_night(root, day, base_key,
+                    os.environ['G11_MISSING_MORNING_APPROVED_SOURCE_SHA'])
             store = root / 'store'
             for name in ('manifest.json', 'scope.json', 'responses', 'rejected-responses',
                          'snapshots', 'ledger'):
@@ -110,6 +119,17 @@ def restore(day, base_key):
                 'LAST_STORE_SHA256': None, 'LAST_PUBLISHED_FEED_SHA256': None}
             metadata_path.write_text(json.dumps(metadata, sort_keys=True, separators=(',', ':'))
                                      + '\n', encoding='utf-8')
+    from missing_morning_rescue_v1 import has_retained_parent, verify_parent, verify_boundary
+    if has_retained_parent(root, day):
+        boundary = root / 'rescue/boundary.json'
+        if boundary.exists():
+            verify_boundary(root / 'rescue', day, allow_night_rollover=True)
+        else:
+            verify_parent(root, day)
+        # Only the verified typed lane releases its completed decrypt scratch.
+        # Retention/replay use the extracted full inventory and original
+        # ciphertext; no later step reads this plaintext archive.
+        archive.unlink()
     try:
         retain_base(root, cipher, base_key, day)
     except (OSError, ValueError, KeyError, TypeError):

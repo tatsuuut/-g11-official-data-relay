@@ -7,7 +7,7 @@ every real LOCK against its prior SHA and the morning deadline plan.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import gzip
 import hashlib
@@ -580,12 +580,20 @@ def certificate(state, day, now=None, *, allow_night_rollover=False):
             and cert.get("immutable") is True and cert.get("canonical_morning_promoted") is False
             and cert.get("research_eligible") is False and cert.get("same_day_results_used") is False
             and digest == sha(canonical(unsigned)), "CERTIFICATE")
-    parent = json.loads((state / "daily-runtime" / day / "authority.json").read_bytes())
-    parent_unsigned = dict(parent)
-    parent_sha = parent_unsigned.pop("authority_sha256", None)
-    require(parent_sha == sha(canonical(parent_unsigned)) == cert.get("parent_authority_sha256")
-            and parent.get("operational_date_jst") == day and parent.get("immutable") is True,
-            "PARENT_AUTHORITY")
+    from missing_morning_rescue_v1 import is_missing_parent, verify_parent
+    if is_missing_parent(cert):
+        # This typed nonformal lane has no current-day canonical authority.
+        # Its complete previous NIGHT, pinned source/models, actual clock and
+        # absence of current canonical state must be verified independently.
+        parent = verify_parent(state, day, cert, allow_night_rollover=allow_night_rollover)
+        parent_sha = parent["authority_sha256"]
+    else:
+        parent = json.loads((state / "daily-runtime" / day / "authority.json").read_bytes())
+        parent_unsigned = dict(parent)
+        parent_sha = parent_unsigned.pop("authority_sha256", None)
+        require(parent_sha == sha(canonical(parent_unsigned)) == cert.get("parent_authority_sha256")
+                and parent.get("operational_date_jst") == day and parent.get("immutable") is True,
+                "PARENT_AUTHORITY")
     meta = json.loads((state / "relay-state.json").read_bytes())
     require(meta.get("OPERATIONAL_DATE_JST") == day and meta.get("MORNING_COMPLETE") is False
             and not any((state / "store/snapshots/morning").glob("*.json")), "NORMAL_LOCK_CONFLICT")
@@ -685,7 +693,21 @@ def append_projection(accepted, incoming, now):
     out["source"] = deepcopy(incoming["source"])
     return out, additions
 
+def _missing_morning_runtime_scope(state, day, *, allow_night_rollover=False):
+    """Select only the explicitly typed rescue parent adapter, never a fallback."""
+    from missing_morning_rescue_v1 import is_missing_parent, scoped_runtime
+    path = Path(state) / "rescue/boundary.json"
+    if path.is_file() and is_missing_parent(json.loads(path.read_bytes())):
+        return scoped_runtime(state, day, Path.cwd(), allow_night_rollover=allow_night_rollover)
+    return nullcontext()
+
+
 def run(state, day, output, run_id):
+    with _missing_morning_runtime_scope(state, day):
+        return _run_delayed_predeadline(state, day, output, run_id)
+
+
+def _run_delayed_predeadline(state, day, output, run_id):
     cert = certificate(state, day)
     # Import without the normal CLI auto-run hook, then verify the accepted
     # rescue certificate, pinned source and both model inventories below.
@@ -1182,6 +1204,13 @@ def rescue_night_delta(accepted, out, base_sha):
 
 
 def run_delayed_night(state, day, output, origin):
+    # The same scope covers acquisition, waiting, saved replay and rollover.
+    # It restores the imported verifier even when any existing NIGHT gate fails.
+    with _missing_morning_runtime_scope(state, day, allow_night_rollover=True):
+        return _run_delayed_night(state, day, output, origin)
+
+
+def _run_delayed_night(state, day, output, origin):
     Path(".relay-output").mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     cert=certificate(state, day, allow_night_rollover=True)

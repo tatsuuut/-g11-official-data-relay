@@ -150,6 +150,8 @@ class ParentBoundaryTests(unittest.TestCase):
         save(root / "locked.json", {"original": True})
         proof = sign({"schema": recovery.PARENT_SCHEMA, "operational_date_jst": DAY,
                       "parent_operational_date_jst": PREVIOUS, "immutable": True,
+                      "runtime_source_sha": SOURCE, "created_at_jst": NOW.isoformat(),
+                      "base_checkpoint_key": "g11-state-v4-published-2026-12-04-123",
                       "files": recovery.inventory(root)}, "provenance_sha256")
         save(root / "provenance.json", proof)
         save(root / "locked.json", {"original": False})
@@ -190,6 +192,70 @@ class ParentBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "EXPLICIT_INITIAL_ADMISSION_REQUIRED"):
                 recovery.preserve_previous_night(self.state, DAY,
                     "g11-state-v4-published-2026-12-04-123", SOURCE)
+
+    def capacity_fixture(self):
+        """Synthetic verified-parent result for testing copy admission only."""
+        save(self.state / "relay-state.json", {"OPERATIONAL_DATE_JST": PREVIOUS,
+                                               "MORNING_COMPLETE": True})
+        name = next(iter(self.owner["model_files"]))
+        model = self.state / "store" / name
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_bytes(b"synthetic-model" * 100)
+        self.owner["model_files"][name] = recovery.file_sha(model)
+        self.daily.source_inventory = lambda _: self.owner["source_files"]
+        self.daily.immutable = lambda path, data: path.write_bytes(data)
+        self.daily.verify_locks = lambda *_args, **_kwargs: {}
+        required = {"relay-state.json", "store/" + name}
+        result = (self.daily, self.owner,
+                  {"checkpoint_sha256": "a" * 64, "feed_sha256": "b" * 64},
+                  {"receipt_sha256": "c" * 64}, required)
+        return name, model, result
+
+    def test_insufficient_capacity_stops_both_new_copy_paths_without_writes(self):
+        _, _, verified = self.capacity_fixture()
+        before = recovery.inventory(self.state)
+        with patch.object(recovery, "_verified_night", return_value=verified), \
+                patch.object(recovery.shutil, "disk_usage", return_value=types.SimpleNamespace(free=0)), \
+                patch.object(recovery.shutil, "copy2") as copy:
+            with self.assertRaisesRegex(RuntimeError, "INSUFFICIENT_COPY_SPACE"):
+                recovery.preserve_previous_night(self.state, DAY,
+                    "g11-state-v4-published-2026-12-04-123", SOURCE)
+            copy.assert_not_called()
+        self.assertEqual(recovery.inventory(self.state), before)
+        self.assertFalse((self.state / recovery.PARENT_ROOT).exists())
+
+        save(self.state / "relay-state.json", {"OPERATIONAL_DATE_JST": DAY, "MORNING_COMPLETE": False})
+        before = recovery.inventory(self.state)
+        with self.parent(), \
+                patch.object(recovery.shutil, "disk_usage", return_value=types.SimpleNamespace(free=0)), \
+                patch.object(recovery.shutil, "copy2") as copy, \
+                patch.object(recovery, "_confirm_site_absence") as site:
+            with self.assertRaisesRegex(RuntimeError, "INSUFFICIENT_COPY_SPACE"):
+                recovery.freeze(self.state, DAY, SOURCE, self.state / "source")
+            copy.assert_not_called()
+            site.assert_not_called()
+        self.assertEqual(recovery.inventory(self.state), before)
+        self.assertFalse((self.state / "rescue").exists())
+
+    def test_sufficient_capacity_preserves_independent_copy_and_reports_actual_bytes(self):
+        name, model, verified = self.capacity_fixture()
+        before = recovery.inventory(self.state)
+        model_bytes = len(model.read_bytes())
+        required_bytes = model_bytes + len((self.state / "relay-state.json").read_bytes())
+        with patch.object(recovery, "_verified_night", return_value=verified), \
+                patch.object(recovery.shutil, "disk_usage", return_value=types.SimpleNamespace(free=1024**3)):
+            audit = recovery.audit_previous_night(self.state, PREVIOUS, SOURCE)
+            self.assertEqual(audit["model_bytes"], model_bytes)
+            self.assertEqual(audit["required_bytes"], required_bytes)
+            self.assertEqual(recovery.inventory(self.state), before)
+            proof = recovery.preserve_previous_night(self.state, DAY,
+                "g11-state-v4-published-2026-12-04-123", SOURCE)
+        retained = self.state / recovery.PARENT_ROOT / PREVIOUS
+        copied_model = retained / "store" / name
+        self.assertEqual(copied_model.read_bytes(), model.read_bytes())
+        self.assertNotEqual(copied_model.stat().st_ino, model.stat().st_ino)
+        self.assertEqual({key: recovery.file_sha(self.state / key) for key in before}, before)
+        self.assertEqual(proof["files"], before)
 
     def test_day_rollover_only_applies_to_existing_night_continuation(self):
         later = datetime.fromisoformat("2026-12-06T01:00:00+09:00")

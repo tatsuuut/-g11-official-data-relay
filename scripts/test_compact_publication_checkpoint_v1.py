@@ -496,6 +496,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
                         values = {'steps.due.outputs.phase': phase,
                                   'steps.runtime.outcome': outcome,
                                   'steps.authority.outputs.frozen': frozen,
+                                  'steps.authority.outputs.missing_morning_parent': '',
                                   'env.G11_NIGHT_TRANSPORT_ONLY': transport_only}
                         code = re.sub(r'(?:steps|env)\.[\w.-]+',
                                       lambda m: repr(values[m[0]]), expression)
@@ -503,6 +504,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
                         expected = (phase == 'night' and outcome == 'success'
                                     and frozen == 'true' and transport_only != 'true')
                         self.assertEqual(actual, expected)
+                        values['steps.authority.outputs.missing_morning_parent'] = 'true'
+                        typed = re.sub(r'(?:steps|env)\.[\w.-]+',
+                                       lambda m: repr(values[m[0]]), expression)
+                        self.assertFalse(eval(typed.replace('&&', ' and '), {'__builtins__': {}}))
 
     def test_recovery_precedes_capture_and_physical_full_base_identity_is_retained(self):
         names = ('Restore the exact newer compact checkpoint', 'Authenticate the compact recovery manifest',
