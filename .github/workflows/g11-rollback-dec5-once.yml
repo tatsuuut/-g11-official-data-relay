@@ -22,6 +22,7 @@ jobs:
           python - <<'PY'
           import json, os, re, subprocess, urllib.request, urllib.parse
           endpoint = "https://g11-race-lab.higatatsunori2.chatgpt.site/api/g11-rollback-dec5"
+          # Native DB read confirmed the prior attempt did not commit; diagnostic response is now enabled.
           operation = "RESTORE_DEC5_PREINTERVENTION_V1"
           expected = "51ebf2d003b31780e2891de2625b635e33a76825496459f1d27eedb046c32771"
           token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
