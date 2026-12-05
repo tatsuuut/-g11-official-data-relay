@@ -647,3 +647,283 @@ the PREDEADLINE write branch remains excluded by the explicit MORNING phase.
 Saved-only delivery PR281 passed its required CI at head `3391c90f`, but remains
 blocked until the corrected actual read-only projection audit passes. There
 is no new acquisition or inference retry.
+
+### December 5 verified saved projection and saved-only delivery admission
+
+The typed ABEKEN reader correction in [PR283](https://github.com/tatsuuut/-g11-official-data-relay/pull/283)
+merged as `3a69cd8252009fad19758b7f45327e014010b14b`.
+Actual read-only [audit47466304973](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47466304973/job/145503866132)
+verified the full saved inventory and in-memory projection at **11:18:18 JST**.
+The same authenticated ciphertext, typed boundary and original snapshot
+inventory recorded above passed without reset, source/model changes, official
+HTTP requests, inference, production writes or Site writes.
+
+All 156 saved CURRENT P3/V53 pairs verified; 20 were already expired at the
+audit clock. The read-only projection contained 166 schedule rows and admitted
+135 saved pairs with more than the audit's 300-second publication margin.
+Its feed SHA256 was
+`05cf199da9dfd41b77e6d23a37c8779526a05397f98dad0212a7ccc7e535ed26`, and its
+separate projection receipt SHA256 was
+`8bf49eb3c3bf638acc1cb7a18810a6457366cefed9cc89e361b0705129c29d50`.
+The audit explicitly reported `publication_proven=false`; these are verified
+saved/projection counts, not public delivery counts. The original generation
+start times remain unrecorded; no generation evidence was backfilled.
+
+Saved-only delivery [PR281](https://github.com/tatsuuut/-g11-official-data-relay/pull/281)
+was reviewed at final head `a707b38e28f72b7b742906f36c9a54d20c59437c`.
+[Required CI47466393666](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47466393666)
+passed at **11:18:18 JST**. The exact-source step passed 56 missing-MORNING
+lifecycle tests, 36 saved-audit/projection/native-reader tests and 15 delivery
+tests, with no skips in these three affected suites. Public preparation and
+the contract job both passed. The delivery tests use explicit HTTP doubles;
+actual Site receipt and continuation evidence must be checked separately.
+
+The reviewed delivery merged as
+`15ae58a0fb603e5d311d3f6b4ccbc282d1eb938e`. The single saved-only
+[run47466928634](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47466928634)
+was created at **11:20:24 JST**, with event `workflow_dispatch`, attempt 1,
+phase `same-day-rescue`, date `2026-12-05` and the explicit saved-only input.
+It retains the audited ciphertext pin and selects saved rows with a reviewed
+900-second reserve before full checkpoint persistence; the original boundary's
+300-second margin and original LOCK times are unchanged. The existing
+60-second check immediately before POST, actual received-before-deadline
+verification, full postdelivery readback and first-LIVE gates remain required.
+At **11:22:15 JST**, the run was in progress; publication, actual admitted
+counts, accepted receipt and first-LIVE completion had not yet been verified.
+This dispatch is saved-only recovery, not a third fresh initial producer run.
+
+Read-only execution-control verification at **11:17:56 JST** found the existing
+backup automation enabled, active and set to exact daily 06:22 Asia/Tokyo, with
+next occurrence December 6 at 06:22 JST; its recorded re-enable update was
+December 5 at 08:27:21 JST. Free-runner workflow 356761626, critical watchdog
+372006886 and morning wake 438067271 were all active. The private
+`g11-daily-runtime-approved` ref still resolved to
+`d82ac5fc8aa785fdc68465f8264948113dc52c5a`. This verification changed no control
+and does not substitute for actual publication or next-day execution evidence.
+
+### December 5 actual saved-only publication; continuation pending
+
+Delivery run47466928634 completed its saved-only publish step successfully.
+The independent [date-specific public GET](https://g11-race-lab.higatatsunori2.chatgpt.site/api/g11-feed?date=2026-12-05)
+at **11:29:45 JST** verified the accepted feed and actual server receipt time
+of **11:28:59.828 JST**. The returned body SHA256 and `x-g11-feed-sha256` both
+equaled `175b71224e9e95df3efd9d2ada6a5f6227e93b088c776de16e764034f5f152de`.
+The accepted source wire SHA256 in `x-g11-source-feed-sha256` was
+`353032ff98d5d57db2b4f9fffd0f1164488b61cba0c40b166f61accf0f6ebc7a`.
+
+The public feed contained 166 schedule rows and **129 admitted saved P3/V53
+pairs**. Every admitted pair was received before its deadline; the admitted
+deadlines range from 11:44 to 22:45 JST. These are the actual publication
+counts, distinct from the earlier 135-pair audit projection. Original saved
+prediction timestamps and LOCKs were retained. The source run remains
+47455755607, identifying the original saved predictions, while 47466928634
+identifies their saved-only delivery; the private source remains exact
+`d82ac5fc8aa785fdc68465f8264948113dc52c5a`.
+
+The accepted feed is `SAME_DAY_RESCUE_BOUNDARY` / `TODAY_RESCUE`, with all 166
+rows formally excluded, zero formal or research samples, no current-day
+`daily_runtime`, no WILD/TRUE display and no canonical MORNING promotion.
+Actual public delivery is now proved. The delivery wrapper independently
+reported `SAVED_RESCUE_DELIVERY_VERIFIED` at **11:29:11.940 JST**, including the
+actual accepted receipt time, all 129 admitted predictions received before
+their deadlines, and `prediction_executed=false`.
+
+The archived [saved-only delivery job](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47466928634/job/145505972817)
+also proved exact full encrypted checkpoint save and physical SHA256 readback:
+
+- Before publication, `g11-state-v4-published-2026-12-05-47466928634-1-checkpoint`
+  passed `G11_PUBLICATION_STATE_READBACK` at **11:28:21.449 JST**.
+- After delivery, `g11-state-v4-published-2026-12-05-47466928634` passed the same
+  full-state readback at **11:32:07.597 JST**, including the verified delivery
+  receipt.
+
+Only after that postdelivery readback did the first-LIVE handoff report
+`DISPATCH_ACCEPTED` at **11:32:17.348 JST**, with one dispatch attempt.
+The actual [LIVE child47468130065](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47468130065)
+was created in that same second as `LIVE-predeadline-2026-12-05`, attempt 1,
+on the same reviewed main `15ae58a0fb603e5d311d3f6b4ccbc282d1eb938e`.
+The saved-only delivery job completed successfully at **11:32:20 JST**.
+A successful dispatch is not recorded as completed LIVE work; the first
+child's substantive failure is recorded below.
+
+### December 5 first-LIVE authority bootstrap failure
+
+The completed [first-LIVE job145509938776](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47468130065/job/145509938776)
+selected the exact parent prepublication checkpoint
+`g11-state-v4-published-2026-12-05-47466928634-1-checkpoint` at **11:32:40.594 JST**
+and explicitly verified the selected restoration at **11:33:29.918 JST**.
+The existing checkpoint rank prefers this attempt-suffixed complete state to
+the same parent's no-suffix postdelivery cache. This is verified parent
+linkage, not evidence of a completed LIVE cycle.
+
+At **11:36:01.938 JST**, the outer runtime entry stopped with
+`G11_RELAY_AUTHORITY_BOOTSTRAP_FAILED:DAILY_AUTHORITY_FILE_MISSING` and exit 1.
+No successful LIVE runtime audit, new LIVE LOCKs, LIVE delivery receipt or
+LIVE POST was produced. The failure occurred before the typed continuation
+completed; the accepted 129-pair saved publication remains valid and was not
+replaced by this run.
+
+The subsequent salvage eligibility check at **11:36:08.671 JST** verified the
+same typed boundary
+`dbc79312db0862726318f1ec57416bfa242305c70a3d46ee95adccb238945c71`, without
+state mutation, and expressly reported `morning_complete=false`,
+`canonical_morning_promoted=false` and `operation_success_proven=false`.
+The job retained salvage state as `g11-state-v3-2026-12-05-47468130065` at
+**11:37:25.195 JST**. Its publication/readback and rescue-continuation steps
+were skipped. GitHub nevertheless reported the runtime step, job and run as
+successful: the runtime step uses `continue-on-error` to allow checkpoint
+salvage, while the final failure-propagation condition excludes every
+PREDEADLINE run and its optional-failure classifier exits successfully.
+The classifier logged `G11_PREDEADLINE_OPTIONAL_UNAVAILABLE=CRITICAL_CHECKPOINT_RETAINED`
+at **11:37:25.277 JST**; this did not prove that a new critical LOCK or LIVE
+publication had completed. The job ended at **11:37:28 JST** and the run's
+reported success was updated at **11:37:29 JST**.
+
+This is a substantive continuation failure despite the green GitHub status.
+Automatic LIVE continuity remains unverified and unresolved. Recovery must
+retain the existing saved baseline and parent protections, repair the outer
+typed entry and failure classification, and verify a subsequent actual LIVE
+cycle before continuity can be recorded as restored.
+
+The narrow repair in [PR284](https://github.com/tatsuuut/-g11-official-data-relay/pull/284)
+was prepared at head `002e0f87e2a7d1f6f4f74d01724cb5c2a66272b7`, tree
+`00868b9d51b284c5fc077be67d4994d67e0f6e14`. It enters the fully verified typed
+rescue scope before compatibility imports can activate the retained package's
+ordinary CLI authority bootstrap, and restores the real arguments before
+continuation work. The existing terminal outcome gate now propagates typed
+missing-MORNING PREDEADLINE runtime failures after salvage, while the normal
+optional PREDEADLINE classification remains unchanged.
+
+The targeted local suites passed **26 tests without skips**, including nine
+native cold-entry tests against the exact retained package/bootstrap code and
+an explicit reproduction of the former failure. Parsed workflow comparison
+confirmed that only the two reviewed terminal failure predicates changed;
+schedules, concurrency, default inputs, checkpoint salvage and dispatch
+behavior were preserved. Public-surface and diff checks passed. Hosted
+[CI47469691669](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47469691669)
+subsequently failed in a historical test seam that mocked `run`, after the
+outer scope moved its call to `_run_delayed_predeadline`. The failure did not
+identify a new production execution error. A one-line fixture correction
+mocks that actual entry point while retaining every adapter-active assertion;
+the production repair was unchanged.
+
+The updated PR284 head is `ae44c32978eb08ea9c178aa13aeeb52d90303d8a`, tree
+`a5c9148f192d3f2679b585de3b261616a1490e4b`. The expanded targeted local suites
+passed **41 tests without skips**. The hosted recheck is pending; these code
+and test results do not establish successful actual LIVE continuity.
+
+The final-head recheck is [CI47470046524](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47470046524),
+with contract job145516143366 still running its checkpoint tests at this
+observation. A further read-only control check at **11:53:22 JST** confirmed
+the existing backup automation enabled and active on exact daily 06:22
+Asia/Tokyo, next scheduled for December 6; free-runner 356761626,
+watchdog 372006886 and morning-wake 438067271 remained active, and the private
+approved ref remained `d82ac5fc8aa785fdc68465f8264948113dc52c5a`.
+No free-runner was queued, in progress, requested, waiting or pending at that
+check. No control was changed, and actual LIVE continuity remained pending.
+
+The final-head CI47470046524 subsequently **passed**, including the mandatory
+66 missing-MORNING lifecycle/cold-entry tests, 36 saved-audit/projection tests
+and 15 saved-delivery tests, without skips in those affected suites. PR284
+merged as `745c8a23f5d1ead5b8cbf736e7ca4523133ae294`, retaining reviewed tree
+`a5c9148f192d3f2679b585de3b261616a1490e4b`.
+
+The corrected [LIVE run47470437651](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47470437651)
+was dispatched once on that main, with both `created_at` and `run_started_at`
+at **11:56:37 JST**; it was observed in progress at **11:56:53 JST**.
+Its runtime job is 145517474332: event `workflow_dispatch`, attempt 1, phase
+`predeadline`, date `2026-12-05`,
+with both fresh-parent and saved-only initial-delivery inputs false. This is
+the saved typed continuation, not another initial prediction producer or
+another initial saved-only POST. Its actual runtime, public LIVE receipt,
+checkpoint and subsequent continuation remain to be verified; this dispatch
+does not close the failed first-LIVE incident.
+
+### December 5 corrected LIVE publication verified
+
+The independent date-specific public GET at **12:04:31 JST** verified source
+run47470437651 and an actual server receipt of **12:03:55.212 JST**. The public
+body SHA256 was
+`e9da0a286f4e1c18e7fed6d4d5190bee3443607cf58d5aba3f61f6e3695439ff`;
+the accepted source wire SHA256 was
+`aee2c3656a0ac04ec4fb1b21f0c1c9d78e52b299887a37bdd23a499cc71cd90f`.
+The feed contained **two P3 LIVE and two V53 LIVE predictions across two
+races**, and every one was received before its race deadline. The original
+129 saved MORNING pairs, protected P3 fields, V53 MORNING projections and
+typed boundary were unchanged. Formal and research sample counts remained
+zero.
+
+The public proof retained these original input-capture and saved times
+(all times JST on December 5):
+
+| Race key | Engine | Input captured | Prediction saved | Deadline |
+| --- | --- | --- | --- | --- |
+| 20261205-02-04 | P3 | 12:00:57 | 12:01:04.214687 | 12:06:00 |
+| 20261205-02-04 | V53 | 12:00:47 | 12:00:57.595332 | 12:06:00 |
+| 20261205-18-04 | P3 | 12:00:37 | 12:01:05.914953 | 12:05:00 |
+| 20261205-18-04 | V53 | 12:00:27 | 12:00:57.828022 | 12:05:00 |
+
+This proves actual corrected LIVE publication, rather than relying on a
+normalized workflow conclusion. Complete postdelivery checkpoint readback
+and the next continuation handoff remain pending at this observation; the
+automatic chain is not yet recorded as fully restored.
+
+The live Site UI was independently inspected at approximately **12:05 JST**.
+It showed 129 admitted races and two successful P3 LIVE races. The selected
+Toda 4R detail displayed the V53 LIVE 17-point prediction saved at 12:00:57 and
+the P3 LIVE 12-point prediction saved at 12:01:04, alongside the retained
+14-/16-point original MORNING displays from 09:48:02 and their comparison.
+The useful Site tab was left for review. At **12:05:56 JST**, the workflow's
+complete postdelivery save/readback step was still in progress.
+
+The archived [corrected LIVE job145517474332](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47470437651/job/145517474332)
+subsequently proved the complete cycle. It restored the exact saved parent
+prepublication checkpoint at **11:57:39.022 JST**, selected
+`SAVED_MISSING_MORNING_RESCUE_CONTINUATION` at **11:59:24.800 JST**, and reported
+`SAME_DAY_RESCUE_COMPLETE` / `PREDEADLINE_RESCUE` at **12:01:15.980 JST**.
+MORNING, models and normal snapshots were all reported immutable, and
+`CANONICAL_MORNING_PROMOTED` remained false.
+
+The native LIVE delivery receipt passed at **12:04:01.813 JST**, matching the
+two P3 and two V53 public predictions and the exact source wire hash above.
+The late V53 candidate `20261205-21-08` was withheld. Both accepted races
+still reported `five_minute_target_met=false`: publication before the final
+deadline is proved, but the intended five-minute lead target was not met.
+The native receipt's server-readback margins were 118.187 and 58.187 seconds;
+the independently observed server acceptance time was earlier at 12:03:55.212.
+These are server acceptance/readback proofs, not device-arrival guarantees.
+
+Both complete encrypted checkpoint readbacks passed with physical SHA256
+verification:
+
+- `g11-state-v4-published-2026-12-05-47470437651-1-checkpoint` at
+  **12:03:47.182 JST**, before the LIVE POST.
+- `g11-state-v4-published-2026-12-05-47470437651` at
+  **12:06:39.288 JST**, after the verified LIVE delivery receipt.
+
+The final Site readback passed at **12:06:39.939 JST**. The existing heartbeat
+then reported `DISPATCH_ACCEPTED`, one attempt, at **12:06:43.986 JST**, and
+the actual [next child47471393639](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47471393639)
+was created in the same second on main
+`745c8a23f5d1ead5b8cbf736e7ca4523133ae294`. The corrected run completed
+successfully. Its actual LIVE publication, full persistence and automatic
+next dispatch are now proved; the next child's restored source and runtime
+outcome remain pending verification.
+
+### December 5 closeout scope at 12:08 JST
+
+The verified recovered scope is **129 saved MORNING pairs and two paired
+P3/V53 LIVE race updates**, with the original MORNING predictions, typed
+boundary, model bindings and nonformal classification preserved. The P3
+candidate for `20261205-21-08` was held with `RAW_FEATURE_RACE`; its V53
+candidate was withheld after the deadline. Neither held candidate is counted
+as published. Both accepted LIVE races arrived before their final deadlines,
+but neither met the five-minute lead target.
+
+The automatic next child47471393639 was in progress at **12:08:09 JST**, and
+its restore gate had passed by the 12:08 observation. Its own selected cache
+key and runtime outcome had not yet been independently verified. The
+completed corrected cycle and an automatically started next cycle are proved;
+this closeout does not claim successful LIVE coverage of every race,
+five-minute publication performance, completed NIGHT settlement, or successful
+execution of the next morning's scheduled run.
