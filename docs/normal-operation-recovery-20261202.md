@@ -610,3 +610,40 @@ quarantine/race-set comparisons. This incident's producer reported no prior-K
 quarantine; a nonempty prior-K quarantine remains outside this narrowly scoped
 saved projection. Publication remains unverified until the actual projection
 and the separately gated delivery succeed.
+
+### December 5 saved projection: native ABEKEN boundary lookup
+
+The B-reader correction reached main `0f79f633`. Actual read-only
+[audit47464715303](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47464715303)
+authenticated the same full checkpoint at 11:01:44 JST. Inventory verification
+passed again at 11:02:32 JST with the same 156 paired predictions and snapshot
+inventory SHA256 `8f7440d078528d700df29d740bf945ed81fb5b2bbd48a84043724f4719b351f9`.
+At that audit clock, 15 saved pairs were expired and 139 had more than the
+five-minute audit margin. These remain inventory-time counts, not publication
+counts. The in-memory projection then stopped at `DAILY_AUTHORITY_FILE_MISSING`;
+no projection receipt, public feed or POST was produced.
+
+The retained ABEKEN public reader imports `authority_for_store` inside its
+function. Its normal rescue path calls the old delayed-boundary verifier,
+which requires a same-day formal parent. The typed missing-morning boundary
+had already been independently verified, but the standalone projector had
+not supplied that boundary to this version lookup. The previous native
+renderer fixture mocked the entire ABEKEN callback and therefore did not
+exercise this missing-authority failure.
+
+The correction uses the exact source-pinned native ABEKEN reader with a
+private function import binding. Only the exact isolated store and December5
+date receive the actual verified typed rescue certificate. The certificate
+must still equal the saved boundary and retain its content hash. This creates
+no formal authority file and preserves native snapshot-response verification,
+V53 version and decision validation, formal-pin checks, and original lock times.
+The ordinary authority loader and reader remain unchanged outside that call.
+
+The stronger fixture uses actual source-bound saved B, baseline45 and V53
+snapshots with the native store reader, and exercises native P3 application
+and target reconciliation. Independent review of the remaining MORNING
+renderer paths found no additional authority lookup or state-writing branch;
+the PREDEADLINE write branch remains excluded by the explicit MORNING phase.
+Saved-only delivery PR281 passed its required CI at head `3391c90f`, but remains
+blocked until the corrected actual read-only projection audit passes. There
+is no new acquisition or inference retry.
