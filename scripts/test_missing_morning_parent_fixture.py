@@ -102,7 +102,7 @@ def load_store_initializer(path: Path):
 
 
 def build_parent_state(state: Path, authority_module_path: Path, *, rescue_module_path=None,
-                       official_module_path=None):
+                       official_module_path=None, extra_source_files=None):
     """Return a complete synthetic prior day accepted by the unmocked verifier."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
@@ -122,6 +122,11 @@ def build_parent_state(state: Path, authority_module_path: Path, *, rescue_modul
         if digest(official) != OFFICIAL_SHA256:
             raise ValueError("TEST_REQUIRES_RETAINED_D82_OFFICIAL_BYTES")
         contents[OFFICIAL_PATH] = official
+    for name, data in (extra_source_files or {}).items():
+        if (not isinstance(name, str) or Path(name).is_absolute()
+                or ".." in Path(name).parts or name in contents or not isinstance(data, bytes)):
+            raise ValueError("TEST_EXTRA_SOURCE_FILE_INVALID")
+        contents[name] = data
     for name, data in contents.items():
         put(source_root, name, data)
     stream = io.BytesIO()

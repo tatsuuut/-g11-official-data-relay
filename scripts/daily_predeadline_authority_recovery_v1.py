@@ -7,7 +7,7 @@ every real LOCK against its prior SHA and the morning deadline plan.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import gzip
 import hashlib
@@ -454,10 +454,13 @@ def main():
         state = Path(sys.argv[sys.argv.index("--state-root") + 1]).resolve()
         if (state / "rescue/feed.json").is_file():
             sys.path.insert(0, str(Path.cwd()))
-            from rescue_night_result_parser_v1 import official_input_compatibility
-            with official_input_compatibility():
-                run(state, day, Path(sys.argv[sys.argv.index("--feed-output") + 1]),
-                    sys.argv[sys.argv.index("--public-run-id") + 1])
+            # Establish the typed rescue before compatibility imports can
+            # trigger the retained package's ordinary CLI authority gate.
+            with _missing_morning_runtime_scope(state, day):
+                from rescue_night_result_parser_v1 import official_input_compatibility
+                with official_input_compatibility():
+                    _run_delayed_predeadline(state, day, Path(sys.argv[sys.argv.index("--feed-output") + 1]),
+                        sys.argv[sys.argv.index("--public-run-id") + 1])
             return 0
     if mode == "predeadline" and _run_same_day_rescue_predeadline(day):
         return 0
@@ -693,13 +696,25 @@ def append_projection(accepted, incoming, now):
     out["source"] = deepcopy(incoming["source"])
     return out, additions
 
+@contextmanager
 def _missing_morning_runtime_scope(state, day, *, allow_night_rollover=False):
     """Select only the explicitly typed rescue parent adapter, never a fallback."""
     from missing_morning_rescue_v1 import is_missing_parent, scoped_runtime
     path = Path(state) / "rescue/boundary.json"
     if path.is_file() and is_missing_parent(json.loads(path.read_bytes())):
-        return scoped_runtime(state, day, Path.cwd(), allow_night_rollover=allow_night_rollover)
-    return nullcontext()
+        original_argv = sys.argv
+        try:
+            # scoped_runtime verifies the retained parent before importing the
+            # private package. Import it as a library, not as a second CLI;
+            # restore the real arguments before any continuation work runs.
+            sys.argv = [original_argv[0]]
+            with scoped_runtime(state, day, Path.cwd(), allow_night_rollover=allow_night_rollover):
+                sys.argv = original_argv
+                yield
+        finally:
+            sys.argv = original_argv
+    else:
+        yield
 
 
 def run(state, day, output, run_id):
