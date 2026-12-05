@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import json, os, re, urllib.request, urllib.parse, urllib.error
+          import json, os, re, subprocess, urllib.request, urllib.parse
           endpoint = "https://g11-race-lab.higatatsunori2.chatgpt.site/api/g11-rollback-dec5"
           operation = "RESTORE_DEC5_PREINTERVENTION_V1"
           expected = "51ebf2d003b31780e2891de2625b635e33a76825496459f1d27eedb046c32771"
@@ -31,15 +31,21 @@ jobs:
           with urllib.request.urlopen(auth_request, timeout=25) as response:
               oidc = json.load(response)["value"]
           def post(body):
-              request = urllib.request.Request(endpoint, data=json.dumps(body).encode(),
-                  headers={"Authorization": "Bearer " + oidc, "Content-Type": "application/json"}, method="POST")
-              try:
-                  with urllib.request.urlopen(request, timeout=60) as response:
-                      return json.load(response)
-              except urllib.error.HTTPError as exc:
-                  detail = exc.read(8000).decode("utf-8", "replace")
-                  print(json.dumps({"http_status": exc.code, "detail": detail}, ensure_ascii=False))
+              wire = json.dumps(body)
+              result = subprocess.run([
+                  "curl", "--silent", "--show-error", "--max-time", "45", "-X", "POST",
+                  "--header", "@-", "--data-binary", wire,
+                  "--write-out", "\\n%{http_code}", endpoint
+              ], input="Authorization: Bearer " + oidc + "\nContent-Type: application/json\n",
+                  text=True, capture_output=True, timeout=50)
+              if result.returncode != 0:
+                  print(json.dumps({"transport_status": result.returncode, "detail": result.stderr[:2000]}))
+                  raise SystemExit("Rollback transport failed; no automatic retry.")
+              response, status = result.stdout.rsplit("\n", 1)
+              if not status.startswith("2"):
+                  print(json.dumps({"http_status": status, "detail": response[:8000]}, ensure_ascii=False))
                   raise SystemExit("Rollback request refused; no automatic retry.")
+              return json.loads(response)
           inspected = post({"operation": operation, "mode": "inspect"})
           print("ROLLBACK_INSPECTION " + json.dumps(inspected, ensure_ascii=False, sort_keys=True))
           if inspected.get("status") in ("DONE", "ALREADY_DONE"):
