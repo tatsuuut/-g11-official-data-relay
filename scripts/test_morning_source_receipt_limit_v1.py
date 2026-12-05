@@ -184,7 +184,7 @@ class RepairBoundaryTests(unittest.TestCase):
             self.assertEqual(args[0],self.root)
         argv=['entry','predeadline','--operational-date',DAY,'--state-root',str(self.root),
               '--feed-output',str(self.root/'out.json'),'--public-run-id','123']
-        with patch.object(sys,'argv',argv), patch.object(live,'run',side_effect=invoke) as run, \
+        with patch.object(sys,'argv',argv), patch.object(live,'_run_delayed_predeadline',side_effect=invoke) as run, \
                 patch('rescue_night_result_parser_v1.official_input_compatibility',adapter):
             self.assertEqual(0,live.main())
             run.assert_called_once()
