@@ -1034,19 +1034,28 @@ class RescueDeliveryRoutingTests(unittest.TestCase):
                     delivery.deliver(root,feed,delivery.ORIGIN)
 
     def test_publication_failure_cannot_stop_saved_rescue_and_observer(self):
+        import re
         from types import SimpleNamespace as S
         workflow=(Path(__file__).resolve().parents[1]/".github/workflows/g11-free-runner.yml").read_text()
-        def allowed(name,persisted=True,cancelled=False,runtime="success",published="failure",early=False,followup=False,needed=None,missing_parent=False):
+        def allowed(name,persisted=True,cancelled=False,runtime="success",published="failure",early=False,followup=False,needed=None,missing_parent=False,warm="skipped",salvage=False,compact=False,readback="success",post=False):
             block=workflow.split("      - name: "+name+"\n",1)[1]
             expr=block.split("if: ",1)[1].split("\n",1)[0]
             self.assertIn("always()",expr)
             expr=expr.replace("&&"," and ").replace("||"," or ").replace("!cancelled()","not cancelled()")
-            expr=expr.replace("steps.publication-state-verified.outputs.ready",repr("true" if persisted else "false"))
-            expr=expr.replace("steps.wild4-early.outputs.sent",repr("true" if early else ""))
-            expr=expr.replace("steps.wild4-followup.outputs.sent",repr("true" if followup else ""))
-            expr=expr.replace("steps.wild4-followup.outputs.needed",repr("" if needed is None else "true" if needed else "false"))
-            steps=S(runtime=S(outcome=runtime),publish=S(outcome=published),
-                authority=S(outputs=S(rescue_bootstrap="true",missing_morning_parent="true" if missing_parent else "")),due=S(outputs=S(phase="predeadline")))
+            # Resolve every real step identifier, including hyphens, without
+            # treating new workflow IDs as Python subtraction expressions.
+            expr=re.sub(r"steps\.([A-Za-z0-9_-]+)",lambda match:"steps["+repr(match[1])+"]",expr)
+            steps={"runtime":S(outcome=runtime),"publish":S(outcome=published),
+                "authority":S(outputs=S(rescue_bootstrap="true",missing_morning_parent="true" if missing_parent else "")),
+                "due":S(outputs=S(phase="predeadline")),
+                "publication-state-verified":S(outputs=S(ready="true" if persisted else "false")),
+                "wild4-early":S(outputs=S(sent="true" if early else "")),
+                "wild4-followup":S(outputs=S(sent="true" if followup else "",needed="" if needed is None else "true" if needed else "false")),
+                "rescue-warm":S(outcome=warm),
+                "rescue-warm-salvage":S(outputs=S(ready="true" if salvage else "false")),
+                "encrypt-state":S(outputs=S(rescue_compact="true" if compact else "false")),
+                "readback":S(outcome=readback),
+                "missing-morning-delivery":S(outputs=S(ready="true" if post else "false"))}
             return eval(expr,{"__builtins__":{}},{"steps":steps,"always":lambda:True,"cancelled":lambda:cancelled})
         for name in ("Rescue","WILD4 shadow"):
             self.assertTrue(allowed(name))
@@ -1061,6 +1070,17 @@ class RescueDeliveryRoutingTests(unittest.TestCase):
         self.assertTrue(allowed("Rescue",early=True))
         self.assertTrue(allowed("Rescue",missing_parent=True))
         self.assertFalse(allowed("WILD4 shadow",missing_parent=True))
+        typed={"missing_parent":True,"compact":True,"published":"success","post":True}
+        self.assertTrue(allowed("Rescue",**typed))
+        for change in ({"published":"failure"},{"readback":"failure"},{"post":False},
+                       {"persisted":False},{"cancelled":True},{"warm":"failure"}):
+            with self.subTest(change=change):
+                self.assertFalse(allowed("Rescue",**{**typed,**change}))
+        self.assertTrue(allowed("Rescue",**typed,warm="failure",salvage=True))
+        for change in ({"published":"failure"},{"readback":"failure"},{"post":False},
+                       {"persisted":False},{"cancelled":True}):
+            with self.subTest(salvaged_failure=change):
+                self.assertFalse(allowed("Rescue",**{**typed,"warm":"failure","salvage":True,**change}))
 
 
 class StoredRescueTransportTests(unittest.TestCase):

@@ -9,6 +9,16 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    ".github/actions/g11-rescue-checkpoint/action.yml",
+    ".github/actions/g11-rescue-warm/action.yml",
+    "scripts/rescue_live_warm_v1.py",
+    "scripts/test_rescue_live_warm_v1.py",
+    "scripts/rescue_compact_checkpoint_v1.py",
+    "scripts/test_rescue_compact_checkpoint_v1.py",
+    "scripts/test_rescue_compact_workflow_v1.py",
+    "scripts/missing_morning_live_capture_v1.py",
+    "scripts/test_missing_morning_live_capture_v1.py",
+    "scripts/test_missing_morning_live_features_v1.py",
     ".github/workflows/g11-saved-missing-morning-audit.yml",
     "scripts/audit_saved_missing_morning_v1.py",
     "scripts/test_audit_saved_missing_morning_v1.py",
@@ -1147,7 +1157,7 @@ def main() -> int:
         # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
         # Dec5 typed rescue routing, verified persistence and LIVE handoff add
         # transport orchestration only; prediction/model implementations stay private.
-        cap = (150_982 if name == ".github/workflows/g11-free-runner.yml" else
+        cap = (154_909 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")

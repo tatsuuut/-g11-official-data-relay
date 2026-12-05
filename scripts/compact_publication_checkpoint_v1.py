@@ -124,6 +124,9 @@ def restore(day, base_key):
         boundary = root / 'rescue/boundary.json'
         if boundary.exists():
             verify_boundary(root / 'rescue', day, allow_night_rollover=True)
+            if (root / 'rescue/feed.json').is_file():
+                from rescue_compact_checkpoint_v1 import retain_base as retain_typed_base
+                retain_typed_base(day, base_key)
         else:
             verify_parent(root, day)
         # Only the verified typed lane releases its completed decrypt scratch.

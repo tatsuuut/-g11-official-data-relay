@@ -5,6 +5,7 @@ The public main, compatibility context, typed scope, package __init__, native
 bootstrap and daily authority all run unchanged. Parser work, legacy runtime
 hooks and the phase body after admission are explicit non-network doubles.
 """
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime
 import importlib
@@ -135,6 +136,8 @@ class ColdMissingMorningEntryTests(unittest.TestCase):
         # Keep the real compatibility context and its optional-display import.
         # These parser adapters would only affect acquisition, excluded here.
         for active in (
+            patch('missing_morning_live_capture_v1.capture_scope',
+                side_effect=lambda *_args, **_kwargs: nullcontext(lambda *_a, **_k: None)),
             patch("morning_race_isolation_v1.adapted_morning", side_effect=lambda obj, _parser: obj.CanonicalRunner.run_morning),
             patch("morning_race_isolation_v1.adapted_night_binding", side_effect=lambda obj, _parser: obj._night_sg_race_keys_from_saved_b),
             patch("morning_race_isolation_v1.adapted_schedule", side_effect=lambda obj: obj.parse_schedule_text),
@@ -174,7 +177,9 @@ class ColdMissingMorningEntryTests(unittest.TestCase):
     def _invoke(self, phase, *, fail_body=False):
         self.assertNotIn("g11.relay", sys.modules)
         sys.argv = self._arguments(phase)
-        def body(*args):
+        def body(*args, **kwargs):
+            if phase == 'predeadline':
+                self.assertTrue(callable(kwargs.get('capture')))
             result = self._admitted_body(phase, *args)
             if fail_body:
                 raise RuntimeError("SYNTHETIC_PHASE_BODY_FAILURE")

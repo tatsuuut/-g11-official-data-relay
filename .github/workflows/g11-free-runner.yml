@@ -227,7 +227,7 @@ jobs:
         if: steps.checkpoint-choice.outputs.delta_key!=''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: ${{endsWith(steps.checkpoint-choice.outputs.delta_key,'-warm') && '.relay-output/warm-delta.tgz.gpg' || '.relay-output/early-delta.tgz.gpg'}}
+          path: ${{startsWith(steps.checkpoint-choice.outputs.delta_key,'g11-state-v4-rescue-delta-') && format('.relay-output/rescue-{0}{1}-delta.tgz.gpg',contains(steps.checkpoint-choice.outputs.delta_key,'-warm-') && 'warm-' || '',endsWith(steps.checkpoint-choice.outputs.delta_key,'-post') && 'post' || 'pre') || endsWith(steps.checkpoint-choice.outputs.delta_key,'-warm') && '.relay-output/warm-delta.tgz.gpg' || '.relay-output/early-delta.tgz.gpg'}}
           key: ${{steps.checkpoint-choice.outputs.delta_key}}
           fail-on-cache-miss: true
       - name: Authenticate the compact recovery manifest
@@ -288,6 +288,7 @@ jobs:
           python3 -S scripts/compact_runtime_recovery_v1.py replay
           --day '${{steps.scheduled.outputs.operational_date}}'
           --base-key '${{steps.restore-state.outputs.cache-matched-key}}'
+          --delta-key '${{steps.checkpoint-choice.outputs.delta_key}}'
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         if: steps.scheduled.outputs.phase=='night'&&steps.scheduled.outputs.operational_date=='2026-10-16'
         with:
@@ -820,6 +821,7 @@ jobs:
         env:
           G11_PRIVATE_REPO_TOKEN: ""
           G11_PRIVATE_SOURCE_SHA: ${{steps.source.outputs.source_sha}}
+          G11_URGENT_WARM_HANDOFF: ${{steps.authority.outputs.missing_morning_parent=='true'&&steps.due.outputs.phase=='predeadline'&&'true'||''}}
           G11_BOUNDED_NIGHT_REPLAY: ${{github.event_name == 'push' && contains(github.event.head_commit.message, '[night-20260929]') && '2026-09-29' || ''}}
         run: |
           set -euo pipefail
@@ -1057,6 +1059,11 @@ jobs:
             eligible=false
             echo 'G11_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
           fi
+          if [ "${eligible}" = true ] && [ '${{steps.authority.outputs.missing_morning_parent}}' = true ] && [ '${{steps.due.outputs.operational_date}}' = 2026-12-05 ] && [ '${{steps.due.outputs.phase}}' = predeadline ] && [ '${{steps.runtime.outcome}}' = success ]; then
+            echo 'ready=true' >> "${GITHUB_OUTPUT}"
+            echo 'rescue_compact=true' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'}}'
           echo "ready=${eligible}" >> "${GITHUB_OUTPUT}"
           if [ "${eligible}" != true ]; then echo 'quarantined=true' >> "${GITHUB_OUTPUT}"; fi
@@ -1068,7 +1075,7 @@ jobs:
           key: g11-failure-evidence-v1-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}
       - name: Save only encrypted runtime state
         if: >-
-          always() && steps.encrypt-state.outputs.ready == 'true' &&
+          always() && steps.encrypt-state.outputs.ready == 'true' && steps.encrypt-state.outputs.rescue_compact != 'true' &&
           env.G11_NIGHT_TRANSPORT_ONLY != 'true' &&
           (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.d16)
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -1142,10 +1149,14 @@ jobs:
       - name: Persist complete state before publication
         id: publication-state-verified
         if: steps.encrypt-state.outputs.ready=='true'&&steps.night-ready.outputs.allowed=='true'
-        uses: ./.github/actions/g11-publication-checkpoint
+        uses: ./.github/actions/g11-rescue-checkpoint
+        env:
+          GH_TOKEN: ${{github.token}}
         with:
           cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
           warm-day: ${{steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'&&steps.due.outputs.operational_date||''}}
+          rescue-day: ${{steps.encrypt-state.outputs.rescue_compact=='true'&&steps.due.outputs.operational_date||''}}
+          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
       - name: Retry saved publication after an early delivery failure
         id: critical-retry
         if: steps.fast-lane.outputs.enabled=='true'&&(steps.critical-publish.outcome=='failure'||(steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'))&&steps.publication-state-verified.outputs.ready=='true'
@@ -1949,6 +1960,11 @@ jobs:
             echo 'G11_DELIVERY_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
             exit 0
           fi
+          if [ '${{steps.publication-state-verified.outputs.compact-ready}}' = true ] && [ '${{steps.authority.outputs.missing_morning_parent}}' = true ] && [ '${{steps.due.outputs.operational_date}}' = 2026-12-05 ] && [ '${{steps.due.outputs.phase}}' = predeadline ]; then
+            echo 'ready=true' >> "${GITHUB_OUTPUT}"
+            echo 'rescue_compact=true' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           python3 scripts/compact_publication_checkpoint_v1.py delivery --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.publication-state-verified.outputs.full-ready=='true'&&steps.critical-retry.outcome=='skipped'&&steps.publish.outcome=='skipped'&&steps.deme-live.outcome=='skipped'}}'
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
           [ '${{steps.authority.outputs.missing_morning_parent}}' = true ] || [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
@@ -1961,9 +1977,14 @@ jobs:
       - name: Verify the complete saved nonformal delivery receipt
         id: missing-morning-delivery
         if: always()&&!cancelled()&&steps.delivery-state.outputs.ready=='true'&&steps.authority.outputs.missing_morning_parent=='true'
-        uses: ./.github/actions/g11-publication-checkpoint
+        uses: ./.github/actions/g11-rescue-checkpoint
+        env:
+          GH_TOKEN: ${{github.token}}
         with:
           cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}
+          rescue-day: ${{steps.delivery-state.outputs.rescue_compact=='true'&&steps.due.outputs.operational_date||''}}
+          stage: post
+          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
       - name: Save deferred LIVE research state
         if: always()&&steps.delivery-state.outputs.ready=='true'&&steps.deme-live.outcome=='success'
         id: delivery-checkpoint
@@ -2067,6 +2088,32 @@ jobs:
                 --night-ready .relay-output/readback.json --day "${{steps.due.outputs.operational_date}}"
             fi
           fi
+      - name: Reuse typed capture slots after the first verified publication
+        id: rescue-warm
+        if: steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.missing_morning_parent=='true'&&steps.publication-state-verified.outputs.compact-ready=='true'&&steps.missing-morning-delivery.outputs.compact-ready=='true'&&steps.readback.outcome=='success'
+        continue-on-error: true
+        uses: ./.github/actions/g11-rescue-warm
+        env:
+          GH_TOKEN: ${{github.token}}
+        with:
+          day: ${{steps.due.outputs.operational_date}}
+          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+      - name: Preserve partial requests after a failed typed warm pass
+        id: rescue-warm-salvage-encrypt
+        if: always()&&!cancelled()&&steps.rescue-warm.outcome=='failure'
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: |
+          set -euo pipefail
+          python3 -S scripts/rescue_live_warm_v1.py salvage --day '${{steps.due.outputs.operational_date}}'
+          python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse false
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+      - name: Verify the complete failed warm request state before continuation
+        id: rescue-warm-salvage
+        if: always()&&!cancelled()&&steps.rescue-warm-salvage-encrypt.outputs.ready=='true'
+        uses: ./.github/actions/g11-publication-checkpoint
+        with:
+          cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}
       - name: Verify V53 readback
         if: steps.publish.outcome=='success'&&steps.publish.outputs.immutable_night!='true'&&steps.due.outputs.phase!='night'&&steps.due.outputs.phase!='same-day-rescue'&&steps.readback.outcome=='success'&&steps.critical.outputs.rescue!='true'
         env:
@@ -2242,7 +2289,7 @@ jobs:
           python3 scripts/missing_morning_handoff_v1.py --state-root .relay-state
           --day '${{steps.due.outputs.operational_date}}' --origin '${{env.G11_APP_ORIGIN}}'
       - name: Rescue
-        if: always()&&!cancelled()&&steps.authority.outputs.rescue_bootstrap=='true'&&steps.publication-state-verified.outputs.ready=='true'
+        if: always()&&!cancelled()&&steps.authority.outputs.rescue_bootstrap=='true'&&steps.publication-state-verified.outputs.ready=='true'&&(steps.rescue-warm.outcome!='failure'||steps.rescue-warm-salvage.outputs.ready=='true')&&(steps.encrypt-state.outputs.rescue_compact!='true'||(steps.publish.outcome=='success'&&steps.readback.outcome=='success'&&steps.missing-morning-delivery.outputs.ready=='true'))
         env:
           GH_TOKEN: ${{github.token}}
         run: |
@@ -2271,6 +2318,9 @@ jobs:
           gh workflow run 364923281 -f mode=${{steps.due.outputs.phase == 'night' && 'wild4-settle' || 'wild4'}} -f operational_date=${{steps.due.outputs.operational_date}} "${args[@]}"
       - name: Report failed continuation
         if: always() && steps.predeadline-chain.outcome == 'failure'
+        run: exit 1
+      - name: Report failed typed warm capture after the safe continuation
+        if: always() && steps.rescue-warm.outcome == 'failure'
         run: exit 1
   recover-failed-live-continuation:
     name: Recover failed LIVE continuation without private state

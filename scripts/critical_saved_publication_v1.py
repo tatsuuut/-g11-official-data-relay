@@ -62,6 +62,17 @@ def select_restore(day):
         response = subprocess.run(['gh', 'api', url], check=True, capture_output=True, text=True)
         caches.extend(json.loads(response.stdout)['actions_caches'])
         delta = choose_delta_key(day, caches, key)
+    if day == '2026-12-05':
+        url = (f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/caches?"
+               f"key=g11-state-v4-rescue-delta-{day}-&ref=refs%2Fheads%2Fmain"
+               '&per_page=100&sort=created_at&direction=desc')
+        response = subprocess.run(['gh', 'api', url], check=True, capture_output=True, text=True)
+        typed = newest_rescue_delta_key(day, json.loads(response.stdout)['actions_caches'], key)
+        if typed:
+            from compact_runtime_recovery_v1 import checkpoint_rank
+            typed_run = int(typed.split(day + '-')[1].split('-')[0])
+            if not delta or typed_run > checkpoint_rank(delta)[0]:
+                delta = typed
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         output.write('cache_key=' + key + '\n')
         if day >= EFFECTIVE_FROM:
@@ -69,6 +80,29 @@ def select_restore(day):
     print('G11_RESTORE_NEWEST_CHECKPOINT=' + (key or 'NO_SAME_DAY_CHECKPOINT'))
     if delta:
         print('G11_RESTORE_NEWER_COMPACT=' + delta)
+
+
+def newest_rescue_delta_key(day, caches, full_key):
+    """Typed transport is explicit; a receipt target outranks its prepublication target."""
+    if day != '2026-12-05':
+        return ''
+    pattern = re.compile(r'g11-state-v4-rescue-delta-' + re.escape(day)
+                         + r'-([0-9]+)(-warm)?-(pre|post)')
+    choices = []
+    for row in caches:
+        if not isinstance(row, dict) or row.get('ref') != 'refs/heads/main':
+            continue
+        match = pattern.fullmatch(str(row.get('key', '')))
+        if match:
+            choices.append(((int(match[1]), bool(match[2]), match[3] == 'post'), row['key']))
+    if not choices:
+        return ''
+    rank, key = max(choices)
+    if full_key:
+        from compact_runtime_recovery_v1 import checkpoint_rank
+        if rank[0] <= checkpoint_rank(full_key)[0]:
+            return ''
+    return key
 
 
 def require(ok, code):

@@ -160,10 +160,17 @@ class MissingMorningWorkflowTests(unittest.TestCase):
                 "steps.prewarm.outputs.status": early,
                 "steps.deferred-prewarm.outputs.status": late}), expected)
 
-    def test_typed_full_delivery_save_is_exclusive_and_has_no_compact_or_wild_arguments(self):
+    def test_typed_delivery_save_is_exclusive_and_ordinary_full_path_has_no_wild_arguments(self):
         saved = step("missing-morning-delivery")
-        self.assertEqual(saved["uses"], "./.github/actions/g11-publication-checkpoint")
-        self.assertEqual(set(saved["with"]), {"cache-key"})
+        self.assertEqual(saved["uses"], "./.github/actions/g11-rescue-checkpoint")
+        self.assertEqual(set(saved["with"]), {"cache-key", "rescue-day", "stage", "encryption-secret"})
+        self.assertEqual(saved["with"]["stage"], "post")
+        typed_action = yaml.load((ROOT / ".github/actions/g11-rescue-checkpoint/action.yml").read_text(),
+                                 Loader=yaml.BaseLoader)
+        self.assertEqual(typed_action["inputs"]["rescue-day"]["default"], "")
+        full = next(row for row in typed_action["runs"]["steps"] if row.get("id") == "full")
+        self.assertEqual(full["uses"], "./.github/actions/g11-publication-checkpoint")
+        self.assertEqual(set(full["with"]), {"cache-key", "warm-day"})
         for name, value in (("allow-compact", "false"), ("encrypt-full", "false"),
                             ("wild4-day", ""), ("warm-day", "")):
             self.assertEqual(ACTION["inputs"][name]["default"], value)
