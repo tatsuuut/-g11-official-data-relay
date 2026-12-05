@@ -24,7 +24,7 @@ import missing_morning_handoff_v1 as handoff
 DAY = "2026-12-05"
 SOURCE = "d82ac5fc8aa785fdc68465f8264948113dc52c5a"
 FAILED_RUN = 47455755607
-# Authenticated by run 47461969457; merge requires corrected audit 47462972938 PASS.
+# Merge requires a successful corrected actual read-only projection audit.
 AUDITED_CIPHER_SHA256 = "fe80bcfd71c094b16e6bea03ea6eda045ff5ea220797774237fbd579408ca811"
 CAPSULE_SCHEMA = "G11_SAVED_MISSING_MORNING_CAPSULE_V1"
 SAVED_SCHEMA = "G11_SAVED_MISSING_MORNING_DELIVERY_BINDING_V1"

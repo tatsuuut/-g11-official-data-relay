@@ -1145,7 +1145,7 @@ def main() -> int:
         # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
         # Dec5 typed rescue routing, verified persistence and LIVE handoff add
         # transport orchestration only; prediction/model implementations stay private.
-        cap = (150_842 if name == ".github/workflows/g11-free-runner.yml" else
+        cap = (150_868 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")

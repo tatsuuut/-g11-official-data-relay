@@ -580,3 +580,33 @@ extraction alone does not establish eligible or published predictions. No
 production data was changed by the audit. Saved-only delivery remains blocked
 until the corrected actual audit passes; there is no new acquisition or
 initial inference retry.
+
+The native-digest correction in [PR280](https://github.com/tatsuuut/-g11-official-data-relay/pull/280)
+merged as `94759f25aa4e4435c85711533070ad0ae76ecbb1` after 17 affected local
+tests passed with real GPG and the exact native canonical function. Hosted
+[CI47462823320](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47462823320)
+also passed while the corrected read-only audit ran.
+
+Corrected actual [audit47462972938](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47462972938)
+verified the saved inventory at 10:45:22 JST: 156 CURRENT P3 and 156 V53
+snapshots form 156 verified pairs, with no unpaired predictions. The original
+P3 save times are 09:47:53-09:48:37 JST, and V53 lock times are
+09:47:52-09:48:36 JST. Verification covered 1,166 retained source files, 88 model
+files, 12 official receipts and 166 official races. There is no canonical
+MORNING authority, baseline feed, generation evidence or delivery receipt.
+The snapshot inventory SHA256 is
+`8f7440d078528d700df29d740bf945ed81fb5b2bbd48a84043724f4719b351f9`.
+At that audit clock, ten saved pairs were already expired and 144 had more
+than the audit's five-minute margin. These are audit-time counts, not public
+delivery counts.
+
+The subsequent in-memory projection stopped at
+`NIGHT_SG_OFFICIAL_B_QUARANTINE_BINDING`. Source review identified a reader
+configuration mismatch: the initial producer used the already-approved
+November13 adjacent-full-rate B decoder; the projector called the raw retained
+parser. The correction must reproduce that existing decoder in a private
+namespace while keeping the saved bytes, receipt/member checks and exact
+quarantine/race-set comparisons. This incident's producer reported no prior-K
+quarantine; a nonempty prior-K quarantine remains outside this narrowly scoped
+saved projection. Publication remains unverified until the actual projection
+and the separately gated delivery succeed.

@@ -7,7 +7,8 @@ the renderer and failing WILD status validator are their real retained code.
 The separate read-only production audit checks the actual saved input graph.
 """
 from copy import deepcopy
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 import ast
 import ctypes
 import ctypes.util
@@ -23,7 +24,9 @@ import sys
 import tempfile
 import types
 import unittest
+import unicodedata
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 import audit_saved_missing_morning_v1 as audit
 import saved_missing_morning_projection_v1 as saved
@@ -258,6 +261,124 @@ def lha_fixture(data, name=b"B261205.TXT"):
     return bytes((len(body), sum(body) & 0xff)) + body + data + b"\0"
 
 
+def native_b_text(*, adjacent=False, held=()):
+    text = "STARTB\n19BBGN\nSG 検証専用競走\n第 1日 2026年 12月5日\n"
+    for race in range(1, 13):
+        text += f" {race}R 一般 H1800m 電話投票締切予定11:{race:02d}\n"
+        for boat in range(1, 6 if race in held else 7):
+            rate = "21100.00" if adjacent and race == boat == 1 else "21 30.00"
+            text += f"{boat} {6000 + race * 10 + boat:04d}試験選手35東京52A1 6.00 40.00 5.00 30.00 11 40.00 {rate}\n"
+    return text
+
+
+def native_b_store(official, root, text, quarantine):
+    archive = lha_fixture(text.encode("cp932"))
+    url = official.schedule_url(NOW.date())
+    receipt = {"SOURCE_ID": "schedule-b-20261205", "SCHEMA": official.RECEIPT_SCHEMA,
+        "URL": url, "FINAL_URL": url, "HOST": "www1.mbrace.or.jp",
+        "STATUS": "HTTP_200_BYTE_EXACT_READBACK", "SHA256": hashlib.sha256(archive).hexdigest()}
+    payload = {"OPERATIONAL_DATE_JST": DAY, "QUARANTINED_RACES": deepcopy(quarantine)}
+    verified = {"SNAPSHOT": {"SOURCE_RECEIPTS": [receipt], "PAYLOAD": payload}}
+    def response_bytes(source_id):
+        if source_id != receipt["SOURCE_ID"] or hashlib.sha256(archive).hexdigest() != receipt["SHA256"]:
+            raise AssertionError("SYNTHETIC_STORE_BYTE_BINDING")
+        return archive
+    return types.SimpleNamespace(root=root, response_bytes=response_bytes,
+        load_verified_snapshot=lambda *a: deepcopy(verified)), payload, receipt
+
+
+def retained_schedule_module():
+    """Execute exact hash-verified native parser/binding bodies, without imports."""
+    from test_missing_morning_parent_fixture import OFFICIAL_SHA256
+    raw = Path(OFFICIAL_FILE).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != OFFICIAL_SHA256:
+        raise AssertionError("EXACT_OFFICIAL_SOURCE_REQUIRED")
+    functions = {"_require", "_sha", "_canonical_json_bytes", "_format_jst", "_normalize",
+        "_clean_text", "_is_sg_event_title", "schedule_url", "decode_cp932",
+        "parse_schedule_text", "parse_result_text", "_night_sg_race_keys_from_saved_b"}
+    classes = {"PipelineError", "LzhExtractor", "ScheduleEntry", "RaceSchedule"}
+    constants = {"JST", "VENUES", "RECEIPT_SCHEMA", "MAX_RESPONSE_BYTES", "_B_ENTRY_RE",
+                 "_B_RACE_RE", "_SG_CANONICAL_EVENT_TITLES"}
+    nodes = []
+    for node in ast.parse(raw).body:
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__": nodes.append(node)
+        elif isinstance(node, ast.FunctionDef) and node.name in functions: nodes.append(node)
+        elif isinstance(node, ast.ClassDef) and node.name in classes: nodes.append(node)
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets): nodes.append(node)
+    module = types.ModuleType("retained_test_saved_b")
+    module.__dict__.update(__file__=OFFICIAL_FILE, ctypes=ctypes, Path=Path, re=__import__("re"),
+        dataclass=dataclass, date=date, datetime=datetime, timedelta=timedelta, timezone=timezone,
+        unicodedata=unicodedata, urlparse=urlparse, hashlib=hashlib, json=json,
+        # The public source-pinned copier evaluates these two annotations;
+        # neither value is used by the native parser or saved-B verifier body.
+        OfficialArtifactStore=object, Any=object)
+    with patch.dict(sys.modules, {module.__name__: module}):
+        exec(compile(ast.fix_missing_locations(ast.Module(nodes, [])), str(OFFICIAL_FILE), "exec"), module.__dict__)
+    return module
+
+
+@unittest.skipUnless(OFFICIAL_FILE, "CI supplies exact retained official module")
+class RetainedSavedBReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.official = retained_schedule_module()
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.store = Path(self.temp.name) / "rescue/store"; self.store.mkdir(parents=True)
+        self.text = native_b_text(adjacent=True, held=(2,))
+        from morning_race_isolation_v1 import adapted_schedule, dependency_scope
+        quarantine = []
+        races = adapted_schedule(self.official)(self.text, NOW.date(), quarantined_races=quarantine)
+        races, quarantine = dependency_scope(races, quarantine, [])
+        self.keys = {race.race_key for race in races}
+        self.assertEqual(len(self.keys), 11)
+        self.assertEqual(quarantine, [{"RACE_KEY": "20261205-19-02", "REASON": "B_ENTRY_CARDINALITY:19:2:5"}])
+        self.artifact, self.payload, self.receipt = native_b_store(self.official, self.store, self.text, quarantine)
+
+    def test_actual_approved_decoder_replays_saved_b_and_preserves_native_guards(self):
+        official = self.official
+        original = (official.parse_schedule_text, official._B_ENTRY_RE, official._night_sg_race_keys_from_saved_b)
+        before = saved.missing.inventory(self.store)
+        with saved._read_only():
+            with self.assertRaisesRegex(official.PipelineError, "NIGHT_SG_OFFICIAL_B_QUARANTINE_BINDING"):
+                original[2](self.artifact, NOW.date(), self.keys, saved._memory_extractor(official))
+            with patch.object(official, "parse_result_text", side_effect=AssertionError("NO_PRIOR_K_PARSE")) as prior_parser:
+                sg_keys, evidence = saved._saved_b_reparse(official, self.artifact, NOW.date(), self.keys)
+                prior_parser.assert_not_called()
+            self.assertEqual(sg_keys, self.keys)
+            self.assertIs(evidence["OFFICIAL_B_REPARSED"], True)
+            self.assertEqual(evidence["OFFICIAL_B_MEMBER_SHA256"], hashlib.sha256(self.text.encode("cp932")).hexdigest())
+            self.assertEqual(evidence["OFFICIAL_B_RESPONSE_SHA256"], self.receipt["SHA256"])
+            self.assertEqual(original, (official.parse_schedule_text, official._B_ENTRY_RE,
+                                       official._night_sg_race_keys_from_saved_b))
+            with self.assertRaisesRegex(official.PipelineError, "NIGHT_SG_OFFICIAL_B_QUARANTINE_BINDING"):
+                original[2](self.artifact, NOW.date(), self.keys, saved._memory_extractor(official))
+        self.assertEqual(saved.missing.inventory(self.store), before)
+
+    def test_forged_quarantine_and_race_set_remain_rejected(self):
+        original = deepcopy(self.payload["QUARANTINED_RACES"])
+        cases = ([], [{"RACE_KEY": "20261205-19-02", "REASON": "B_ENTRY_CARDINALITY:19:2:6"}],
+                 original + [{"RACE_KEY": "20261205-19-01", "REASON": "B_ENTRY_CARDINALITY:19:1:5"}])
+        for quarantine in cases:
+            self.payload["QUARANTINED_RACES"] = quarantine
+            with self.subTest(quarantine=quarantine), saved._read_only():
+                with self.assertRaisesRegex(self.official.PipelineError, "NIGHT_SG_OFFICIAL_B_QUARANTINE_BINDING"):
+                    saved._saved_b_reparse(self.official, self.artifact, NOW.date(), self.keys)
+        self.payload["QUARANTINED_RACES"] = original
+        with saved._read_only(), self.assertRaisesRegex(self.official.PipelineError, "NIGHT_SG_SCHEDULE_LOCK_BINDING"):
+            saved._saved_b_reparse(self.official, self.artifact, NOW.date(),
+                                  (self.keys - {"20261205-19-01"}) | {"20261205-19-02"})
+
+    def test_unexpected_prior_result_isolation_and_changed_adapter_are_held(self):
+        for result in ([], [{"RACE_KEY": "20261204-19-01"}], None):
+            self.payload["RESULT_QUARANTINE"] = result
+            with self.subTest(result=result), saved._read_only():
+                with self.assertRaisesRegex(RuntimeError, "SAVED_B_PRIOR_RESULT_ISOLATION_UNEXPECTED"):
+                    saved._saved_b_reparse(self.official, self.artifact, NOW.date(), self.keys)
+        del self.payload["RESULT_QUARANTINE"]
+        with patch.object(saved, "PRODUCER_INPUT_ADAPTER_SHA256", "0" * 64), saved._read_only():
+            with self.assertRaisesRegex(RuntimeError, "PRODUCER_INPUT_ADAPTER_SHA256"):
+                saved._saved_b_reparse(self.official, self.artifact, NOW.date(), self.keys)
+
+
 @unittest.skipUnless(OFFICIAL_FILE, "CI supplies exact retained official module")
 class RetainedMemoryExtractorTests(unittest.TestCase):
     def test_exact_native_in_memory_extractor_needs_no_discovery_process_or_tempfile(self):
@@ -327,15 +448,16 @@ class RetainedNativeRendererTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "WILD_BET_RUNTIME_STATUS"):
                 callbacks[0](store, DAY, None)
             fields = relay.feedlib.LOCK49_FIELDS
-            keys = [f"20261205-19-{race:02d}" for race in range(1, 13)]
-            text = "STARTB\n19BBGN\n検証専用競走\n第 1日 2026年 12月5日\n"
-            for race in range(1, 13):
-                text += f" {race}R 一般 H1800m 電話投票締切予定11:{race:02d}\n"
-                for boat in range(1, 7):
-                    text += f"{boat} {6000 + race * 10 + boat:04d}試験選手35東京52A1 6.00 40.00 5.00 30.00 11 40.00 21 30.00\n"
-            archive = lha_fixture(text.encode("cp932"))
+            text = native_b_text(adjacent=True, held=(2,))
+            from morning_race_isolation_v1 import adapted_schedule, dependency_scope
+            quarantine = []
+            races = adapted_schedule(official)(text, NOW.date(), quarantined_races=quarantine)
+            races, quarantine = dependency_scope(races, quarantine, [])
+            keys = [race.race_key for race in races]
+            self.assertEqual(len(keys), 11)
             matrix = []
-            for race, key in enumerate(keys, 1):
+            for key in keys:
+                race = int(key[-2:])
                 values = {"標準レースキー": key, "日付": DAY, "場": "TEST", "場コード": "19",
                           "R": race, "締切": f"11:{race:02d}", "正式/除外": "EXCLUDED"}
                 matrix.append([values.get(name) for name in fields])
@@ -343,16 +465,14 @@ class RetainedNativeRendererTests(unittest.TestCase):
                        "LOCK49_ROWS": matrix}
             path = store / "snapshots/morning/workbook-projection.json"
             path.parent.mkdir(parents=True); path.write_bytes(canonical(morning))
-            url = official.schedule_url(NOW.date())
-            receipt = {"SOURCE_ID": "schedule-b-20261205", "SCHEMA": official.RECEIPT_SCHEMA,
-                "URL": url, "FINAL_URL": url, "HOST": "www1.mbrace.or.jp",
-                "STATUS": "HTTP_200_BYTE_EXACT_READBACK", "SHA256": hashlib.sha256(archive).hexdigest()}
-            fake_store = types.SimpleNamespace(root=store, response_bytes=lambda _: archive,
-                load_verified_snapshot=lambda *a: {"SNAPSHOT": {"SOURCE_RECEIPTS": [receipt],
-                    "PAYLOAD": {"OPERATIONAL_DATE_JST": DAY, "QUARANTINED_RACES": []}}})
+            fake_store, _, _ = native_b_store(official, store, text, quarantine)
+            original_official = (official.parse_schedule_text, official._B_ENTRY_RE,
+                                 official._night_sg_race_keys_from_saved_b)
+            with saved._read_only(), self.assertRaisesRegex(Exception, "NIGHT_SG_OFFICIAL_B_QUARANTINE_BINDING"):
+                official._night_sg_race_keys_from_saved_b(fake_store, NOW.date(), set(keys),
+                                                        saved._memory_extractor(official))
             def baseline_saved_b(artifact, target, expected):
-                return official._night_sg_race_keys_from_saved_b(
-                    artifact, target, expected, saved._memory_extractor(official))
+                return saved._saved_b_reparse(official, artifact, target, expected)
             with patch.object(relay, "_morning_projection", return_value=morning), \
                     patch.object(relay, "_night_sg_race_keys", baseline_saved_b), \
                     patch.object(relay, "OfficialArtifactStore", return_value=fake_store), \
@@ -372,6 +492,8 @@ class RetainedNativeRendererTests(unittest.TestCase):
                 self.assertEqual(saved.missing.inventory(store), before)
                 self.assertEqual(callbacks, (relay.feedlib._wild_pack_public_projection,
                     relay.feedlib._true_ai_public_status, relay._canonical_authorities))
+                self.assertEqual(original_official, (official.parse_schedule_text, official._B_ENTRY_RE,
+                                                    official._night_sg_race_keys_from_saved_b))
                 with self.assertRaisesRegex(Exception, "WILD_BET_RUNTIME_STATUS"):
                     relay.build_feed(store, run_id=saved.FAILED_RUN, github_sha=SOURCE, relay_phase="morning")
 

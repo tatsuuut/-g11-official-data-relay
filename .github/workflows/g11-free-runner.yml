@@ -2548,15 +2548,16 @@ jobs:
           saved_script='${{github.workspace}}/scripts/saved_missing_morning_delivery_v1.py'
           saved_host_netns="$(stat -Lc '%i' /proc/self/ns/net)"
           saved_python="$(command -v python3)"
-          sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
-            mount --make-rprivate /
-            mount --bind "$1" "$1"
-            mount -o remount,bind,ro "$1"
-            exec env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
-              "$4" -B "$2" render --state "$1/state" --source "$1/source" \
-              --evidence "$1/evidence.json" --host-netns "$3"
-          ' saved "$saved_bundle" "$saved_script" "$saved_host_netns" "$saved_python" \
-            </dev/null > "$saved_capsule"
+          {
+            sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
+              mount --make-rprivate /
+              mount --bind "$1" "$1"
+              mount -o remount,bind,ro "$1"
+              exec env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+                "$4" -B "$2" render --state "$1/state" --source "$1/source" \
+                --evidence "$1/evidence.json" --host-netns "$3"
+            ' saved "$saved_bundle" "$saved_script" "$saved_host_netns" "$saved_python" </dev/null
+          } > "$saved_capsule"
       - name: Validate capsule and stage only immutable saved projection documents
         id: staged
         run: >-
