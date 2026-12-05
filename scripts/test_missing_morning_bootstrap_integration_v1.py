@@ -1,7 +1,8 @@
 """Real retained-authority trust chain plus bounded initial rescue orchestration.
 
-Set G11_AUTHORITY_TEST_MODULE and G11_RESCUE_TEST_MODULE to independently
-verified private source files. Their bytes are never included in this repo.
+Set G11_AUTHORITY_TEST_MODULE, G11_RESCUE_TEST_MODULE and
+G11_OFFICIAL_TEST_MODULE to independently verified private source files.
+Their bytes are never included in this repo.
 All data are synthetic; authentication transport and Site responses are mocked,
 but source archive, parent NIGHT, LOCK, model and receipt verification are real.
 No official input request or prediction runs in these tests.
@@ -25,21 +26,25 @@ import compact_publication_checkpoint_v1 as compact
 import daily_runtime_bootstrap_v1 as bootstrap
 import missing_morning_rescue_v1 as missing
 import rescue_night_result_parser_v1 as parser
-from test_missing_morning_parent_fixture import build_parent_state, DAY, PARENT_DAY, SOURCE
+from test_missing_morning_parent_fixture import (
+    build_parent_state, load_store_initializer, DAY, PARENT_DAY, SOURCE,
+)
 
 AUTHORITY = os.environ.get('G11_AUTHORITY_TEST_MODULE', '')
 RESCUE = os.environ.get('G11_RESCUE_TEST_MODULE', '')
+OFFICIAL = os.environ.get('G11_OFFICIAL_TEST_MODULE', '')
 NOW = datetime.fromisoformat('2026-12-05T09:00:00+09:00')
 
 
-@unittest.skipUnless(AUTHORITY and RESCUE, 'external exact private source is required')
+@unittest.skipUnless(AUTHORITY and RESCUE and OFFICIAL, 'three external exact private modules are required')
 class RetainedAuthorityBootstrapTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.original = self.root / 'original'
-        self.fixture = build_parent_state(self.original, Path(AUTHORITY), rescue_module_path=Path(RESCUE))
+        self.fixture = build_parent_state(self.original, Path(AUTHORITY),
+            rescue_module_path=Path(RESCUE), official_module_path=Path(OFFICIAL))
         self.work = self.root / 'work'
         self.work.mkdir()
         self.before_cwd = Path.cwd()
@@ -78,14 +83,7 @@ class RetainedAuthorityBootstrapTests(unittest.TestCase):
             recovery = importlib.import_module('g11.relay.delayed_morning_recovery_v1')
             canonical = types.ModuleType('g11.canonical')
             canonical.__path__ = []
-            official = types.ModuleType('g11.canonical.official_pipeline')
-            class FixtureArtifactStore:
-                @staticmethod
-                def initialize(store, day, _, timestamp):
-                    store.mkdir(parents=True, exist_ok=True)
-                    (store / 'manifest.json').write_text(json.dumps({
-                        'OPERATIONAL_DATE_JST': day, 'created_at_jst': timestamp, 'synthetic_test_only': True}))
-            official.OfficialArtifactStore = FixtureArtifactStore
+            official = load_store_initializer(source / 'g11/canonical/official_pipeline.py')
             canonical.official_pipeline = official
             sys.modules['g11.canonical'] = canonical
             sys.modules['g11.canonical.official_pipeline'] = official
@@ -201,6 +199,43 @@ class RetainedAuthorityBootstrapTests(unittest.TestCase):
             self.assertTrue(missing.is_missing_parent(cert))
             self.assertFalse((self.state / 'daily-runtime' / DAY).exists())
             self.assertEqual(missing.inventory(self.state / 'store/snapshots'), {})
+
+    def test_real_initializer_requires_parent_and_freeze_creates_only_that_parent(self):
+        self.restore()
+        source = self.work / 'runtime-source'
+        bootstrap.prepare(self.state, DAY, 'same-day-rescue', source)
+        root = self.state / 'rescue'
+        store = root / 'store'
+        self.assertFalse(root.exists())
+        with self.imported_source(source):
+            official = sys.modules['g11.canonical.official_pipeline']
+            # Reproduce the production failure with the unmodified initializer.
+            with self.assertRaisesRegex(official.PipelineError, 'STORE_ROOT_PRECONDITION'):
+                official.OfficialArtifactStore.initialize(store, DAY, None, NOW.isoformat())
+            self.assertFalse(root.exists())
+            with patch.object(missing, '_confirm_site_absence', return_value=self.absence()):
+                cert = missing.freeze(self.state, DAY, SOURCE, source)
+            self.assertTrue(official._safe_directory(root))
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            manifest_bytes = (store / 'manifest.json').read_bytes()
+            manifest = json.loads(manifest_bytes)
+            self.assertEqual(manifest['OPERATIONAL_DATE_JST'], DAY)
+            self.assertEqual(manifest['CREATED_AT_JST'], NOW.isoformat())
+            self.assertEqual(manifest['DYNAMIC_REQUEST_CAP'], 12)
+            self.assertEqual(manifest['STATUS'], 'ACTIVE_PARTIAL_NOT_PROMOTED')
+            self.assertTrue((store / 'ledger/manifest.json').is_file())
+            self.assertEqual(missing.verify_boundary(root, DAY, source_root=source), cert)
+            self.assertFalse(cert['canonical_morning_promoted'])
+            self.assertFalse((self.state / 'daily-runtime' / DAY).exists())
+            self.assertEqual(missing.inventory(self.state / 'store/snapshots'), {})
+            # The parent repair does not weaken date or existing-store guards.
+            wrong_date = root / 'wrong-date-store'
+            with self.assertRaisesRegex(official.PipelineError, 'STORE_ROOT_PRECONDITION'):
+                official.OfficialArtifactStore.initialize(wrong_date, PARENT_DAY, None, NOW.isoformat())
+            self.assertFalse(wrong_date.exists())
+            with self.assertRaisesRegex(official.PipelineError, 'STORE_ROOT_PRECONDITION'):
+                official.OfficialArtifactStore.initialize(store, DAY, None, NOW.isoformat())
+            self.assertEqual((store / 'manifest.json').read_bytes(), manifest_bytes)
 
     def test_initial_failure_receipts_are_immutable_and_two_attempts_cap_remains(self):
         self.restore()

@@ -6,10 +6,15 @@ explicit test fixtures; no official request or prediction is performed.
 """
 from __future__ import annotations
 
+import ast
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import types
@@ -19,7 +24,9 @@ DAY = "2026-12-05"
 SOURCE = "d82ac5fc8aa785fdc68465f8264948113dc52c5a"
 AUTHORITY_PATH = "g11/relay/daily_runtime_authority_v1.py"
 RESCUE_PATH = "g11/relay/delayed_morning_recovery_v1.py"
+OFFICIAL_PATH = "g11/canonical/official_pipeline.py"
 AUTHORITY_SHA256 = "d3721fa371d28fc502912f2281e2faefd25d6562c6828727e23541c8eb12fcbe"
+OFFICIAL_SHA256 = "6b3ca9ca513c38a419b21be08b8ec29fc7c741f467e85bc777460e3b90d48874"
 BASE_KEY = "g11-state-v4-published-2026-12-04-47370807237"
 
 
@@ -46,7 +53,56 @@ def put(root, name, data):
     return target
 
 
-def build_parent_state(state: Path, authority_module_path: Path, *, rescue_module_path=None):
+def load_store_initializer(path: Path):
+    """Execute the exact approved store/ledger initializers and stdlib helpers.
+
+    Only unrelated acquisition/prediction imports and methods are omitted.
+    The selected method bodies, guards, durable writes and constants remain
+    unmodified; the complete external source must match its approved hash.
+    """
+    path = Path(path)
+    raw = path.read_bytes()
+    if digest(raw) != OFFICIAL_SHA256:
+        raise ValueError("TEST_REQUIRES_RETAINED_D82_OFFICIAL_BYTES")
+    functions = {"_require", "_json_bytes", "_parse_date", "_parse_jst", "_format_jst",
+                 "_safe_directory", "_fsync_directory", "_write_exclusive",
+                 "legacy_daily_request_cap", "daily_request_cap"}
+    constants = {"STORE_SCHEMA", "LEDGER_SCHEMA", "HARD_MAX_REQUESTS",
+                 "ALLOWED_OFFICIAL_HOSTS", "LIVE_REFUSAL_RECOVERY_FROM",
+                 "LIVE_REFUSAL_RECOVERY_POLICY", "VENUES"}
+    classes = {"DailyRequestLedger", "OfficialArtifactStore"}
+    selected, found = [], set()
+    for node in ast.parse(raw, filename=str(path)).body:
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            selected.append(node)
+        elif isinstance(node, ast.Assign):
+            names = {target.id for target in node.targets if isinstance(target, ast.Name)}
+            if names & constants:
+                selected.append(node); found.update(names & constants)
+        elif isinstance(node, ast.FunctionDef) and node.name in functions:
+            selected.append(node); found.add(node.name)
+        elif isinstance(node, ast.ClassDef) and node.name == "PipelineError":
+            selected.append(node); found.add(node.name)
+        elif isinstance(node, ast.ClassDef) and node.name in classes:
+            selected_class = deepcopy(node)
+            selected_class.body = [method for method in selected_class.body
+                if isinstance(method, ast.FunctionDef) and method.name in {"__init__", "initialize"}]
+            if {method.name for method in selected_class.body} != {"__init__", "initialize"}:
+                raise ValueError("TEST_INITIALIZER_METHODS_MISSING")
+            selected.append(selected_class); found.add(node.name)
+    if found != functions | constants | classes | {"PipelineError"}:
+        raise ValueError("TEST_INITIALIZER_DEPENDENCIES_MISSING")
+    module = types.ModuleType("_g11_fixture_retained_store_initializer")
+    module.__file__ = str(path)
+    module.__dict__.update(Path=Path, date=date, datetime=datetime, timedelta=timedelta,
+                           timezone=timezone, json=json, os=os, re=re)
+    code = ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[]))
+    exec(compile(code, str(path), "exec"), module.__dict__)
+    return module
+
+
+def build_parent_state(state: Path, authority_module_path: Path, *, rescue_module_path=None,
+                       official_module_path=None):
     """Return a complete synthetic prior day accepted by the unmocked verifier."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
@@ -61,6 +117,11 @@ def build_parent_state(state: Path, authority_module_path: Path, *, rescue_modul
     contents = {AUTHORITY_PATH: raw}
     if rescue_module_path is not None:
         contents[RESCUE_PATH] = Path(rescue_module_path).read_bytes()
+    if official_module_path is not None:
+        official = Path(official_module_path).read_bytes()
+        if digest(official) != OFFICIAL_SHA256:
+            raise ValueError("TEST_REQUIRES_RETAINED_D82_OFFICIAL_BYTES")
+        contents[OFFICIAL_PATH] = official
     for name, data in contents.items():
         put(source_root, name, data)
     stream = io.BytesIO()
