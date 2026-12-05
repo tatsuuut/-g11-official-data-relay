@@ -1,0 +1,137 @@
+name: G11 read-only missing MORNING parent audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      parent_day:
+        description: Exact previous operational day to audit
+        required: true
+        type: string
+        default: '2026-12-04'
+      expected_source_sha:
+        description: Observed approved source SHA of the retained parent
+        required: true
+        type: string
+        default: d82ac5fc8aa785fdc68465f8264948113dc52c5a
+      cache_key:
+        description: Exact observed published cache key, without fallback
+        required: true
+        type: string
+        default: g11-state-v4-published-2026-12-04-47370807237
+      cache_id:
+        description: Exact observed cache ID
+        required: true
+        type: string
+        default: '11584163501'
+      cache_size:
+        description: Exact observed cache metadata size in bytes
+        required: true
+        type: string
+        default: '4089752816'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: g11-read-only-missing-morning-parent-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: >-
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+      PARENT_DAY: ${{ inputs.parent_day }}
+      EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+      CACHE_KEY: ${{ inputs.cache_key }}
+      CACHE_ID: ${{ inputs.cache_id }}
+      CACHE_SIZE: ${{ inputs.cache_size }}
+    steps:
+      - name: Checkout reviewed public audit code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Audit the public production firewall before state or secret access
+        run: python3 -B scripts/audit_public_surface.py
+
+      - name: Require OS read-only and offline isolation before state retrieval
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/unshare
+          sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
+            mount --make-rprivate /
+            test -d /sys/class/net/lo
+          ' >/dev/null 2>&1 || { echo '{"status":"BLOCKED","error_code":"OS_ISOLATION_UNAVAILABLE"}'; exit 1; }
+          echo '{"status":"ISOLATION_PRECHECK_PASS"}'
+
+      - name: Select the exact observed parent cache without fallback
+        id: selected
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -B scripts/audit_missing_morning_parent_v1.py select
+          --parent-day "$PARENT_DAY" --expected-source-sha "$EXPECTED_SOURCE_SHA"
+          --cache-key "$CACHE_KEY" --cache-id "$CACHE_ID" --cache-size "$CACHE_SIZE"
+
+      - name: Restore only the exact encrypted parent checkpoint
+        id: restored
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: ${{ steps.selected.outputs.cache_key }}
+          fail-on-cache-miss: true
+
+      - name: Recheck the exact observed cache identity after restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -B scripts/audit_missing_morning_parent_v1.py select
+          --parent-day "$PARENT_DAY" --expected-source-sha "$EXPECTED_SOURCE_SHA"
+          --cache-key "$CACHE_KEY" --cache-id "$CACHE_ID" --cache-size "$CACHE_SIZE"
+
+      - name: Authenticate a disposable full copy without changing its operational day
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          SELECTED_CHECKPOINT: ${{ steps.selected.outputs.cache_key }}
+          RESTORED_CHECKPOINT: ${{ steps.restored.outputs.cache-matched-key }}
+          RESTORED_HIT: ${{ steps.restored.outputs.cache-hit }}
+        run: >-
+          python3 -B scripts/audit_missing_morning_parent_v1.py extract
+          --cipher .relay-cache/state.tgz.gpg
+          --destination '${{ runner.temp }}/g11-missing-morning-parent-state'
+          --parent-day "$PARENT_DAY" --expected-source-sha "$EXPECTED_SOURCE_SHA"
+          --cache-key "$CACHE_KEY" --cache-id "$CACHE_ID" --cache-size "$CACHE_SIZE"
+
+      - name: Verify previous NIGHT provenance offline with read-only state and no credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          audit_state='${{ runner.temp }}/g11-missing-morning-parent-state'
+          audit_script='${{ github.workspace }}/scripts/audit_missing_morning_parent_v1.py'
+          audit_host_netns="$(stat -Lc '%i' /proc/self/ns/net)"
+          sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
+            mount --make-rprivate /
+            mount --bind "$1" "$1"
+            mount -o remount,bind,ro "$1"
+            exec env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+              /usr/bin/python3 -B "$2" check --state "$1" --host-netns "$3" \
+              --parent-day "$4" --expected-source-sha "$5" \
+              --cache-key "$6" --cache-id "$7" --cache-size "$8"
+          ' audit "$audit_state" "$audit_script" "$audit_host_netns" \
+            "$PARENT_DAY" "$EXPECTED_SOURCE_SHA" "$CACHE_KEY" "$CACHE_ID" "$CACHE_SIZE"
+
+      - name: Remove only the disposable audit copy and ciphertext
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n rm -rf -- '${{ runner.temp }}/g11-missing-morning-parent-state'
+          rm -f -- '${{ runner.temp }}/g11-missing-morning-parent.authenticated.tgz' .relay-cache/state.tgz.gpg
