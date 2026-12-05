@@ -1188,7 +1188,7 @@ canonical target SHA、T-10 ちょうど／その 1 ms 前、締切以後、nati
 既存回帰 18 ファイルの実行は 161 PASS、過去日の fixture 未提供による skip 3 と
 起動失敗 1、終了コード 1。起動失敗は `G11_NIGHT_TEST_FIXTURES` 未設定による
 `undefined/before_1016.json` の ENOENT で、アサーション失敗ではない。
-欠けた過去日の 4 検証を成功扱いにしていない。今回の完全 LIVE／NIGHT 経路は新規の
+fixture 不足の 4 経路を成功扱いにしていない。今回の完全 LIVE／NIGHT 経路は新規の
 固定 fixture で別に検証した。型検査・本番ビルドと独立したコード／試験範囲のレビューも
 実施した。これらは公開先へ反映した後の新規実レース受理や T-5 達成とは別の証拠である。
 
