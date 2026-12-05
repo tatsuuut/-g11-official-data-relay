@@ -284,10 +284,11 @@ class RetainedNativeRendererTests(unittest.TestCase):
             native_guard_fixture(store)
             old = list(sys.path); sys.path.insert(0, str(root))
             try:
-                relay = importlib.import_module("g11.relay.v1")
-                official = importlib.import_module("g11.canonical.official_pipeline")
-                provenance = importlib.import_module("g11.canonical.official_st_provenance_v1")
-                normalizer = importlib.import_module("g11.relay.nonresearch_feed_v1")
+                with saved._read_only():
+                    relay = importlib.import_module("g11.relay.v1")
+                    official = importlib.import_module("g11.canonical.official_pipeline")
+                    provenance = importlib.import_module("g11.canonical.official_st_provenance_v1")
+                    normalizer = importlib.import_module("g11.relay.nonresearch_feed_v1")
             finally:
                 sys.path[:] = old
             self.assertEqual(Path(relay.__file__).resolve(), root / "g11/relay/v1.py")
