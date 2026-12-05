@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      missing_morning_saved:
+        description: Deliver only the audited Dec5 saved predictions without inference
+        required: false
+        default: false
+        type: boolean
   schedule:
     # MORNING runs from 06:20 JST. All cron times are UTC.
     - cron: "20-55/5 21 * * *"
@@ -78,6 +83,7 @@ jobs:
       github.repository_id == '1367703708' &&
       github.ref == 'refs/heads/main' &&
       inputs.phase != 'repair-20260928' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.missing_morning_saved) &&
       !(github.event_name == 'push' && contains(github.event.head_commit.message, '[saved-morning-20261124]')) &&
       !(github.event_name == 'push' && contains(github.event.head_commit.message, '[reconcile-previous-night]')) &&
       !(github.event_name == 'workflow_dispatch' && inputs.phase == 'predeadline' && github.run_attempt != '1') &&
@@ -2454,3 +2460,159 @@ jobs:
           from daily_runtime_delivery_v1 import deliver
           deliver(Path('.relay-state'),Path('.relay-output/feed.json'),os.environ['G11_APP_ORIGIN'],attempts=1,include_optional_inputs=False)
           PYCODE
+
+  deliver-saved-missing-morning:
+    name: Deliver audited saved Dec5 predictions without inference
+    needs: operational-day-scope
+    if: >-
+      needs.operational-day-scope.outputs.skip == 'false' &&
+      github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      inputs.phase == 'same-day-rescue' && inputs.operational_date == '2026-12-05' &&
+      inputs.missing_morning_saved && !inputs.missing_morning_parent &&
+      vars.G11_RELAY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    env:
+      G11_MISSING_MORNING_SAVED: 'true'
+      G11_MISSING_MORNING_RESCUE: 'true'
+      G11_MISSING_MORNING_APPROVED_SOURCE_SHA: d82ac5fc8aa785fdc68465f8264948113dc52c5a
+      G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
+      G11_OIDC_AUDIENCE: ${{secrets.OIDC_AUD}}
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+      TZ: Asia/Tokyo
+    steps:
+      - name: Checkout reviewed saved-only transport
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Audit public surface before saved state access
+        run: python3 -B scripts/audit_public_surface.py
+      - name: Require actual audit pin and explicit first-attempt context
+        run: python3 -B scripts/saved_missing_morning_delivery_v1.py preflight
+      - name: Require offline read-only rendering and installed memory archive reader
+        run: |
+          set -euo pipefail
+          test -r /usr/lib/x86_64-linux-gnu/libarchive.so.13
+          sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
+            mount --make-rprivate /
+            test -d /sys/class/net/lo
+          ' >/dev/null 2>&1 || { echo 'SAVED_ONLY_OS_ISOLATION_UNAVAILABLE'; exit 1; }
+      - name: Prepare only the existing pinned public Python dependencies
+        uses: ./.github/actions/g11-public-python
+        with:
+          profile: runtime
+      - name: Select exact audited failed-run full checkpoint
+        id: selected
+        env:
+          GH_TOKEN: ${{github.token}}
+        run: python3 -B scripts/audit_saved_missing_morning_v1.py select
+      - name: Restore only the exact audited encrypted checkpoint
+        id: restored
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: ${{steps.selected.outputs.cache_key}}
+          fail-on-cache-miss: true
+      - name: Recheck exact failed-run cache identity after restore
+        env:
+          GH_TOKEN: ${{github.token}}
+        run: python3 -B scripts/audit_saved_missing_morning_v1.py select
+      - name: Authenticate saved state and retain its original snapshot times
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          SELECTED_CHECKPOINT: ${{steps.selected.outputs.cache_key}}
+          RESTORED_CHECKPOINT: ${{steps.restored.outputs.cache-matched-key}}
+          RESTORED_HIT: ${{steps.restored.outputs.cache-hit}}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir '${{runner.temp}}/g11-saved-missing-morning-bundle'
+          python3 -B scripts/audit_saved_missing_morning_v1.py extract \
+            --cipher .relay-cache/state.tgz.gpg \
+            --destination '${{runner.temp}}/g11-saved-missing-morning-bundle/state' \
+            --evidence '${{runner.temp}}/g11-saved-missing-morning-bundle/evidence.json' \
+            --source-root '${{runner.temp}}/g11-saved-missing-morning-bundle/source'
+      - name: Render audited saved snapshots offline into a private capsule
+        run: |
+          set -euo pipefail
+          umask 077
+          saved_bundle='${{runner.temp}}/g11-saved-missing-morning-bundle'
+          saved_capsule='${{runner.temp}}/g11-saved-projection-capsule.json'
+          test ! -e "$saved_capsule" && test ! -L "$saved_capsule"
+          saved_script='${{github.workspace}}/scripts/saved_missing_morning_delivery_v1.py'
+          saved_host_netns="$(stat -Lc '%i' /proc/self/ns/net)"
+          saved_python="$(command -v python3)"
+          sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
+            mount --make-rprivate /
+            mount --bind "$1" "$1"
+            mount -o remount,bind,ro "$1"
+            exec env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+              "$4" -B "$2" render --state "$1/state" --source "$1/source" \
+              --evidence "$1/evidence.json" --host-netns "$3"
+          ' saved "$saved_bundle" "$saved_script" "$saved_host_netns" "$saved_python" \
+            </dev/null > "$saved_capsule"
+      - name: Validate capsule and stage only immutable saved projection documents
+        id: staged
+        run: >-
+          python3 -B scripts/saved_missing_morning_delivery_v1.py stage
+          --bundle '${{runner.temp}}/g11-saved-missing-morning-bundle'
+          --capsule '${{runner.temp}}/g11-saved-projection-capsule.json'
+          --cipher .relay-cache/state.tgz.gpg --workspace '${{github.workspace}}'
+      - name: Verify saved nonformal checkpoint eligibility
+        run: python3 -B scripts/checkpoint_authority_eligibility_v1.py --state-root .relay-state --day 2026-12-05
+      - name: Encrypt complete saved projection before publication
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: python3 -B scripts/compact_publication_checkpoint_v1.py full --day 2026-12-05 --reuse false
+      - name: Save and read back the exact complete prepublication checkpoint
+        id: saved-prepublication
+        uses: ./.github/actions/g11-publication-checkpoint
+        with:
+          cache-key: g11-state-v4-published-2026-12-05-${{github.run_id}}-${{github.run_attempt}}-checkpoint
+      - name: Publish saved projection once after current absence and deadline checks
+        id: saved-publish
+        env:
+          G11_SAVED_PREPUBLICATION_FULL_READY: ${{steps.saved-prepublication.outputs.full-ready}}
+        run: |
+          set -euo pipefail
+          oidc="$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            -H 'Accept: application/json' \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${G11_OIDC_AUDIENCE}")"
+          token="$(printf '%s' "$oidc" | jq -er '.value')"
+          G11_SYNC_OIDC="$token" python3 -B scripts/saved_missing_morning_delivery_v1.py publish \
+            --state .relay-state --source .g11-private --feed .relay-output/feed.json \
+            --origin "$G11_APP_ORIGIN"
+      - name: Encrypt complete state including verified delivery receipt
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: python3 -B scripts/compact_publication_checkpoint_v1.py delivery --day 2026-12-05 --reuse false
+      - name: Save and read back the exact complete postdelivery checkpoint
+        id: saved-postdelivery
+        uses: ./.github/actions/g11-publication-checkpoint
+        with:
+          cache-key: g11-state-v4-published-2026-12-05-${{github.run_id}}
+      - name: Require complete postdelivery checkpoint readback
+        run: test '${{steps.saved-postdelivery.outputs.full-ready}}' = true
+      - name: Start existing first LIVE only after verified saved-only delivery
+        if: >-
+          steps.saved-publish.outcome == 'success' &&
+          steps.saved-prepublication.outputs.full-ready == 'true' &&
+          steps.saved-postdelivery.outputs.full-ready == 'true'
+        env:
+          GH_TOKEN: ${{github.token}}
+        run: >-
+          python3 -B scripts/missing_morning_handoff_v1.py --state-root .relay-state
+          --day 2026-12-05 --origin '${{env.G11_APP_ORIGIN}}'
+      - name: Remove only disposable capsule and audit bundle
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo -n rm -rf -- '${{runner.temp}}/g11-saved-missing-morning-bundle'
+          rm -f -- '${{runner.temp}}/g11-saved-projection-capsule.json'

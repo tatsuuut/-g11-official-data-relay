@@ -126,7 +126,7 @@ class SavedProjectionTests(unittest.TestCase):
         return deepcopy(self.publication)
 
     def project(self, **kwargs):
-        return saved.project_saved(self.state, self.source, self.evidence, now=kwargs.get("now", NOW))
+        return saved.project_saved(self.state, self.source, self.evidence, now=kwargs.pop("now", NOW), **kwargs)
 
     def test_only_saved_future_pair_is_visible_original_times_and_bytes_preserved(self):
         before = saved.missing.inventory(self.state)
@@ -187,6 +187,36 @@ class SavedProjectionTests(unittest.TestCase):
             self.project(now=datetime.fromisoformat("2026-12-06T10:00:00+09:00"))
         self.cert["bootstrap_mode"] = "ordinary"
         with self.assertRaisesRegex(RuntimeError, "VERIFIED_TYPED_BOUNDARY_REQUIRED"): self.project()
+
+    def test_reviewed_delivery_reserve_filters_before_checkpoint_without_changing_clock_or_locks(self):
+        deadline = DAY + "T10:10:00+09:00"
+        self.feed["races"][1]["deadline_jst"] = deadline
+        self.verified["rows"][KEYS[1]]["deadline_jst"] = deadline
+        self.cert["safety_margin_seconds"] = 300
+        before = saved.missing.inventory(self.state)
+        default = self.project()
+        delivery = self.project(publication_margin_seconds=900)
+        self.assertEqual(default["receipt"]["rescued_races"], 2)
+        self.assertEqual(delivery["receipt"]["rescued_races"], 1)
+        self.assertEqual(default["receipt"]["publication_safety_margin_seconds"], 300)
+        self.assertEqual(delivery["receipt"]["publication_safety_margin_seconds"], 900)
+        for result in (default, delivery):
+            self.assertEqual(result["feed"]["generated_at_jst"], NOW.isoformat())
+            self.assertEqual(result["feed"]["same_day_rescue"]["cutoff_at_jst"], NOW.isoformat())
+            self.assertEqual(result["feed"]["same_day_rescue"]["safety_margin_seconds"], 300)
+            self.assertEqual(result["receipt"]["projected_at_jst"], NOW.isoformat())
+        self.assertEqual(default["feed"]["races"][0]["same_day_rescue_lock"],
+                         delivery["feed"]["races"][0]["same_day_rescue_lock"])
+        self.assertEqual(default["feed"]["races"][0]["practical_bets"],
+                         delivery["feed"]["races"][0]["practical_bets"])
+        self.assertEqual(delivery["feed"]["races"][1]["practical_bets"], [])
+        self.assertEqual(saved.missing.inventory(self.state), before)
+
+    def test_unreviewed_publication_reserve_fails_before_private_readers(self):
+        for margin in (0, 60, 299, 301, 899, 901, True, "900", 900.0):
+            with self.subTest(margin=margin), self.assertRaisesRegex(RuntimeError, "REVIEWED_PUBLICATION_MARGIN"):
+                self.project(publication_margin_seconds=margin)
+        self.assertEqual(self.calls, [])
 
     def test_authentication_rejection_precedes_any_private_reader(self):
         with patch.object(audit, "verified_saved", side_effect=RuntimeError("EXACT_CACHE_IDENTITY_MISMATCH")):
