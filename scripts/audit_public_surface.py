@@ -14,6 +14,7 @@ ALLOWED_FILES = {
     "scripts/test_audit_saved_missing_morning_v1.py",
     "scripts/saved_missing_morning_projection_v1.py",
     "scripts/test_saved_missing_morning_projection_v1.py",
+    "scripts/test_saved_missing_morning_abeken_native_v1.py",
     ".github/workflows/g11-missing-morning-parent-audit.yml",
     "scripts/audit_missing_morning_parent_v1.py",
     "scripts/test_audit_missing_morning_parent_v1.py",
