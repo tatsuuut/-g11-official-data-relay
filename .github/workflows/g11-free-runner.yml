@@ -25,16 +25,6 @@ on:
         description: YYYY-MM-DD; dry-run may inspect a non-current date
         required: false
         type: string
-      missing_morning_parent:
-        description: Explicit Dec5 nonformal rescue from the verified Dec4 NIGHT
-        required: false
-        default: false
-        type: boolean
-      missing_morning_saved:
-        description: Deliver only the audited Dec5 saved predictions without inference
-        required: false
-        default: false
-        type: boolean
   schedule:
     # MORNING runs from 06:20 JST. All cron times are UTC.
     - cron: "20-55/5 21 * * *"
@@ -83,7 +73,6 @@ jobs:
       github.repository_id == '1367703708' &&
       github.ref == 'refs/heads/main' &&
       inputs.phase != 'repair-20260928' &&
-      !(github.event_name == 'workflow_dispatch' && inputs.missing_morning_saved) &&
       !(github.event_name == 'push' && contains(github.event.head_commit.message, '[saved-morning-20261124]')) &&
       !(github.event_name == 'push' && contains(github.event.head_commit.message, '[reconcile-previous-night]')) &&
       !(github.event_name == 'workflow_dispatch' && inputs.phase == 'predeadline' && github.run_attempt != '1') &&
@@ -93,8 +82,6 @@ jobs:
     env:
       G11_PRIVATE_REPOSITORY: ${{secrets.PRIVATE_SOURCE_REPO}}
       G11_PRIVATE_RUNTIME_REF: g11-daily-runtime-approved
-      G11_MISSING_MORNING_RESCUE: ${{github.event_name == 'workflow_dispatch' && inputs.phase == 'same-day-rescue' && inputs.operational_date == '2026-12-05' && inputs.missing_morning_parent && 'true' || 'false'}}
-      G11_MISSING_MORNING_APPROVED_SOURCE_SHA: d82ac5fc8aa785fdc68465f8264948113dc52c5a
       G11_RUNTIME_BRANCH: g11-runtime
       G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
       G11_OIDC_AUDIENCE: ${{secrets.OIDC_AUD}}
@@ -227,7 +214,7 @@ jobs:
         if: steps.checkpoint-choice.outputs.delta_key!=''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: ${{startsWith(steps.checkpoint-choice.outputs.delta_key,'g11-state-v4-rescue-delta-') && format('.relay-output/rescue-{0}{1}-delta.tgz.gpg',contains(steps.checkpoint-choice.outputs.delta_key,'-warm-') && 'warm-' || '',endsWith(steps.checkpoint-choice.outputs.delta_key,'-post') && 'post' || 'pre') || endsWith(steps.checkpoint-choice.outputs.delta_key,'-warm') && '.relay-output/warm-delta.tgz.gpg' || '.relay-output/early-delta.tgz.gpg'}}
+          path: ${{endsWith(steps.checkpoint-choice.outputs.delta_key,'-warm') && '.relay-output/warm-delta.tgz.gpg' || '.relay-output/early-delta.tgz.gpg'}}
           key: ${{steps.checkpoint-choice.outputs.delta_key}}
           fail-on-cache-miss: true
       - name: Authenticate the compact recovery manifest
@@ -259,16 +246,7 @@ jobs:
           SELECTED_CHECKPOINT: ${{steps.compact-recovery.outputs.base_key || steps.checkpoint-choice.outputs.cache_key}}
           RESTORED_CHECKPOINT: ${{steps.restore-state.outputs.cache-matched-key}}
           GH_TOKEN: ${{github.token}}
-        run: |
-          set -euo pipefail
-          if [ '${{steps.scheduled.outputs.operational_date}}' = '2026-12-05' ]; then
-            test -n "${SELECTED_CHECKPOINT}"
-            test "${SELECTED_CHECKPOINT}" = "${RESTORED_CHECKPOINT}"
-            echo 'G11_SELECTED_CHECKPOINT_RESTORED=PASS'
-            echo 'WILD4_PREWARM=DEFER_UNTIL_AUTHORITY_ROUTE'
-          else
-            python3 scripts/critical_saved_publication_v1.py --day '${{steps.scheduled.outputs.operational_date}}' --phase '${{steps.scheduled.outputs.phase}}' --prewarm
-          fi
+        run: python3 scripts/critical_saved_publication_v1.py --day '${{steps.scheduled.outputs.operational_date}}' --phase '${{steps.scheduled.outputs.phase}}' --prewarm
       - name: Fail closed when the private credential is absent
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
@@ -288,7 +266,6 @@ jobs:
           python3 -S scripts/compact_runtime_recovery_v1.py replay
           --day '${{steps.scheduled.outputs.operational_date}}'
           --base-key '${{steps.restore-state.outputs.cache-matched-key}}'
-          --delta-key '${{steps.checkpoint-choice.outputs.delta_key}}'
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         if: steps.scheduled.outputs.phase=='night'&&steps.scheduled.outputs.operational_date=='2026-10-16'
         with:
@@ -346,14 +323,6 @@ jobs:
             source_sha="$(git -C .g11-private rev-parse HEAD)"
           fi
           printf 'source_sha=%s\n' "${source_sha}" >> "${GITHUB_OUTPUT}"
-      - name: Prewarm December 5 only after the verified authority route
-        id: deferred-prewarm
-        if: steps.scheduled.outputs.operational_date=='2026-12-05'&&steps.authority.outcome=='success'&&steps.authority.outputs.missing_morning_parent!='true'&&(steps.compact-recovery.outputs.base_key!=''||steps.checkpoint-choice.outputs.cache_key!='')
-        env:
-          SELECTED_CHECKPOINT: ${{steps.compact-recovery.outputs.base_key || steps.checkpoint-choice.outputs.cache_key}}
-          RESTORED_CHECKPOINT: ${{steps.restore-state.outputs.cache-matched-key}}
-          GH_TOKEN: ${{github.token}}
-        run: python3 scripts/critical_saved_publication_v1.py --day '${{steps.scheduled.outputs.operational_date}}' --phase '${{steps.scheduled.outputs.phase}}' --prewarm
       - name: Verify scoped PREDEADLINE authority recovery regression
         if: steps.due.outputs.phase=='predeadline'
         run: PYTHONPATH=scripts python3 -m unittest test_daily_predeadline_authority_recovery_v1 test_predeadline_race_isolation_v1 test_prepared_critical_feed_v1 -q
@@ -469,7 +438,7 @@ jobs:
           encrypt-full: 'true'
           allow-compact: ${{steps.authority.outputs.frozen=='true'&&steps.research-isolation.outputs.active=='true'&&steps.due.outputs.phase=='predeadline'}}
           encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-          prewarm: ${{steps.deferred-prewarm.outputs.status || steps.prewarm.outputs.status}}
+          prewarm: ${{steps.prewarm.outputs.status}}
       - name: Handoff saved early inputs to WILD4
         id: wild4-early
         if: always()&&!cancelled()&&(steps.critical-save.outcome=='success'||steps.critical-save.outputs.wild4-attempted=='true')&&steps.critical-encrypt.outputs.ready=='true'&&steps.due.outputs.phase=='predeadline'
@@ -699,7 +668,7 @@ jobs:
         working-directory: .g11-private
         env:
           WILD_OOS_ROOT: ${{github.workspace}}/.relay-state/store/g11/wild-pack-oos/morning
-        if: steps.authority.outputs.missing_morning_parent!='true'&&(steps.due.outputs.phase!='predeadline'||steps.authority.outputs.frozen!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.frozen!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
         run: |
           python3 - "${WILD_OOS_ROOT}" <<'PY'
           import pathlib
@@ -731,7 +700,7 @@ jobs:
         env:
           STATE_STORE: ${{github.workspace}}/.relay-state/store
           OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
-        if: steps.authority.outputs.missing_morning_parent!='true'&&(steps.due.outputs.phase!='predeadline'||steps.authority.outputs.frozen!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.frozen!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
         run: |
           set -euo pipefail
           python3 - "${STATE_STORE}" "${{steps.due.outputs.operational_date}}" <<'PY'
@@ -821,7 +790,6 @@ jobs:
         env:
           G11_PRIVATE_REPO_TOKEN: ""
           G11_PRIVATE_SOURCE_SHA: ${{steps.source.outputs.source_sha}}
-          G11_URGENT_WARM_HANDOFF: ${{steps.authority.outputs.missing_morning_parent=='true'&&steps.due.outputs.phase=='predeadline'&&'true'||''}}
           G11_BOUNDED_NIGHT_REPLAY: ${{github.event_name == 'push' && contains(github.event.head_commit.message, '[night-20260929]') && '2026-09-29' || ''}}
         run: |
           set -euo pipefail
@@ -998,12 +966,12 @@ jobs:
           }, sort_keys=True))
           PY
       - name: Read sealed M1 NIGHT
-        if: steps.authority.outputs.missing_morning_parent!='true'&&steps.runtime.outcome=='success'&&steps.due.outputs.phase=='night'&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen=='true'
+        if: steps.runtime.outcome=='success'&&steps.due.outputs.phase=='night'&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen=='true'
         continue-on-error: true
         working-directory: .g11-private
         run: PYTHONPATH=. python3 -B ../scripts/verify_m1_night_readback_v1.py --state-root ../.relay-state --day '${{steps.due.outputs.operational_date}}'
       - name: P3 research source
-        if: steps.authority.outputs.missing_morning_parent!='true'&&steps.research-isolation.outputs.active!='true'&&steps.research-night.outputs.waiting!='true'&&((steps.runtime.outcome=='success'&&hashFiles('.relay-output/feed.json')!='')||(steps.fast-lane.outputs.enabled=='true'&&steps.critical-save.outputs.ready=='true'))&&steps.due.outputs.phase!='dry-run'&&env.G11_R13!='true'&&!contains('2026-10-16,2026-10-18',steps.due.outputs.operational_date)
+        if: steps.research-isolation.outputs.active!='true'&&steps.research-night.outputs.waiting!='true'&&((steps.runtime.outcome=='success'&&hashFiles('.relay-output/feed.json')!='')||(steps.fast-lane.outputs.enabled=='true'&&steps.critical-save.outputs.ready=='true'))&&steps.due.outputs.phase!='dry-run'&&env.G11_R13!='true'&&!contains('2026-10-16,2026-10-18',steps.due.outputs.operational_date)
         id: deme-source
         continue-on-error: true
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -1059,11 +1027,6 @@ jobs:
             eligible=false
             echo 'G11_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
           fi
-          if [ "${eligible}" = true ] && [ '${{steps.authority.outputs.missing_morning_parent}}' = true ] && [ '${{steps.due.outputs.operational_date}}' = 2026-12-05 ] && [ '${{steps.due.outputs.phase}}' = predeadline ] && [ '${{steps.runtime.outcome}}' = success ]; then
-            echo 'ready=true' >> "${GITHUB_OUTPUT}"
-            echo 'rescue_compact=true' >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
           python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'}}'
           echo "ready=${eligible}" >> "${GITHUB_OUTPUT}"
           if [ "${eligible}" != true ]; then echo 'quarantined=true' >> "${GITHUB_OUTPUT}"; fi
@@ -1075,7 +1038,7 @@ jobs:
           key: g11-failure-evidence-v1-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}
       - name: Save only encrypted runtime state
         if: >-
-          always() && steps.encrypt-state.outputs.ready == 'true' && steps.encrypt-state.outputs.rescue_compact != 'true' &&
+          always() && steps.encrypt-state.outputs.ready == 'true' &&
           env.G11_NIGHT_TRANSPORT_ONLY != 'true' &&
           (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.d16)
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -1149,14 +1112,10 @@ jobs:
       - name: Persist complete state before publication
         id: publication-state-verified
         if: steps.encrypt-state.outputs.ready=='true'&&steps.night-ready.outputs.allowed=='true'
-        uses: ./.github/actions/g11-rescue-checkpoint
-        env:
-          GH_TOKEN: ${{github.token}}
+        uses: ./.github/actions/g11-publication-checkpoint
         with:
           cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
           warm-day: ${{steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'&&steps.due.outputs.operational_date||''}}
-          rescue-day: ${{steps.encrypt-state.outputs.rescue_compact=='true'&&steps.due.outputs.operational_date||''}}
-          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
       - name: Retry saved publication after an early delivery failure
         id: critical-retry
         if: steps.fast-lane.outputs.enabled=='true'&&(steps.critical-publish.outcome=='failure'||(steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'))&&steps.publication-state-verified.outputs.ready=='true'
@@ -1960,31 +1919,15 @@ jobs:
             echo 'G11_DELIVERY_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
             exit 0
           fi
-          if [ '${{steps.publication-state-verified.outputs.compact-ready}}' = true ] && [ '${{steps.authority.outputs.missing_morning_parent}}' = true ] && [ '${{steps.due.outputs.operational_date}}' = 2026-12-05 ] && [ '${{steps.due.outputs.phase}}' = predeadline ]; then
-            echo 'ready=true' >> "${GITHUB_OUTPUT}"
-            echo 'rescue_compact=true' >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
           python3 scripts/compact_publication_checkpoint_v1.py delivery --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.publication-state-verified.outputs.full-ready=='true'&&steps.critical-retry.outcome=='skipped'&&steps.publish.outcome=='skipped'&&steps.deme-live.outcome=='skipped'}}'
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
-          [ '${{steps.authority.outputs.missing_morning_parent}}' = true ] || [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
+          [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
       - name: Save state
-        if: always()&&steps.delivery-state.outputs.ready=='true'&&steps.deme-live.outcome!='success'&&steps.authority.outputs.missing_morning_parent!='true'
+        if: always()&&steps.delivery-state.outputs.ready=='true'&&steps.deme-live.outcome!='success'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: .relay-cache/state.tgz.gpg
           key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}
-      - name: Verify the complete saved nonformal delivery receipt
-        id: missing-morning-delivery
-        if: always()&&!cancelled()&&steps.delivery-state.outputs.ready=='true'&&steps.authority.outputs.missing_morning_parent=='true'
-        uses: ./.github/actions/g11-rescue-checkpoint
-        env:
-          GH_TOKEN: ${{github.token}}
-        with:
-          cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}
-          rescue-day: ${{steps.delivery-state.outputs.rescue_compact=='true'&&steps.due.outputs.operational_date||''}}
-          stage: post
-          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
       - name: Save deferred LIVE research state
         if: always()&&steps.delivery-state.outputs.ready=='true'&&steps.deme-live.outcome=='success'
         id: delivery-checkpoint
@@ -2088,32 +2031,6 @@ jobs:
                 --night-ready .relay-output/readback.json --day "${{steps.due.outputs.operational_date}}"
             fi
           fi
-      - name: Reuse typed capture slots after the first verified publication
-        id: rescue-warm
-        if: steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.missing_morning_parent=='true'&&steps.publication-state-verified.outputs.compact-ready=='true'&&steps.missing-morning-delivery.outputs.compact-ready=='true'&&steps.readback.outcome=='success'
-        continue-on-error: true
-        uses: ./.github/actions/g11-rescue-warm
-        env:
-          GH_TOKEN: ${{github.token}}
-        with:
-          day: ${{steps.due.outputs.operational_date}}
-          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-      - name: Preserve partial requests after a failed typed warm pass
-        id: rescue-warm-salvage-encrypt
-        if: always()&&!cancelled()&&steps.rescue-warm.outcome=='failure'
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: |
-          set -euo pipefail
-          python3 -S scripts/rescue_live_warm_v1.py salvage --day '${{steps.due.outputs.operational_date}}'
-          python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse false
-          echo 'ready=true' >> "${GITHUB_OUTPUT}"
-      - name: Verify the complete failed warm request state before continuation
-        id: rescue-warm-salvage
-        if: always()&&!cancelled()&&steps.rescue-warm-salvage-encrypt.outputs.ready=='true'
-        uses: ./.github/actions/g11-publication-checkpoint
-        with:
-          cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}
       - name: Verify V53 readback
         if: steps.publish.outcome=='success'&&steps.publish.outputs.immutable_night!='true'&&steps.due.outputs.phase!='night'&&steps.due.outputs.phase!='same-day-rescue'&&steps.readback.outcome=='success'&&steps.critical.outputs.rescue!='true'
         env:
@@ -2267,29 +2184,13 @@ jobs:
         run: python3 scripts/previous_night_dispatch_v1.py
 
       - name: Propagate private runtime failure after state checkpoint
-        if: always()&&steps.runtime.outcome=='failure'&&(steps.due.outputs.phase!='predeadline'||steps.authority.outputs.missing_morning_parent=='true')
+        if: always()&&steps.runtime.outcome=='failure'&&steps.due.outputs.phase!='predeadline'
         run: exit 1
       - name: Classify optional PREDEADLINE relay failure
-        if: always()&&steps.runtime.outcome=='failure'&&steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.missing_morning_parent!='true'
+        if: always()&&steps.runtime.outcome=='failure'&&steps.due.outputs.phase=='predeadline'
         run: echo 'G11_PREDEADLINE_OPTIONAL_UNAVAILABLE=CRITICAL_CHECKPOINT_RETAINED'
-      - name: Start first LIVE after verified missing MORNING rescue publication
-        id: missing-morning-first-live
-        if: >-
-          always() && !cancelled() &&
-          steps.due.outputs.phase == 'same-day-rescue' &&
-          steps.authority.outputs.missing_morning_parent == 'true' &&
-          steps.runtime.outcome == 'success' &&
-          steps.publication-state-verified.outputs.ready == 'true' &&
-          steps.publish.outcome == 'success' && steps.readback.outcome == 'success' &&
-          steps.delivery-state.outputs.ready == 'true' &&
-          steps.missing-morning-delivery.outputs.full-ready == 'true'
-        env:
-          GH_TOKEN: ${{github.token}}
-        run: >-
-          python3 scripts/missing_morning_handoff_v1.py --state-root .relay-state
-          --day '${{steps.due.outputs.operational_date}}' --origin '${{env.G11_APP_ORIGIN}}'
       - name: Rescue
-        if: always()&&!cancelled()&&steps.authority.outputs.rescue_bootstrap=='true'&&steps.publication-state-verified.outputs.ready=='true'&&(steps.rescue-warm.outcome!='failure'||steps.rescue-warm-salvage.outputs.ready=='true')&&(steps.encrypt-state.outputs.rescue_compact!='true'||(steps.publish.outcome=='success'&&steps.readback.outcome=='success'&&steps.missing-morning-delivery.outputs.ready=='true'))
+        if: always()&&!cancelled()&&steps.authority.outputs.rescue_bootstrap=='true'&&steps.publication-state-verified.outputs.ready=='true'
         env:
           GH_TOKEN: ${{github.token}}
         run: |
@@ -2305,7 +2206,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/g11-free-runner.yml/runs" -q '[.workflow_runs[]|select(.status|test("^(queued|in_progress)$"))|select(.event!="push" or (.head_commit.message//""|contains("[daily-runtime-freeze]")|not))]|length')" -le 1 || exit 0
           python3 scripts/predeadline_dispatch_v1.py --day "$d" --mode continuation
       - name: WILD4 shadow
-        if: always()&&!cancelled()&&steps.authority.outputs.missing_morning_parent!='true'&&steps.runtime.outcome=='success'&&steps.publication-state-verified.outputs.ready=='true'&&((steps.publish.outcome!='success'&&steps.wild4-followup.outputs.needed!='false'&&steps.wild4-followup.outputs.sent!='true'&&(steps.wild4-early.outputs.sent!='true'||steps.wild4-followup.outputs.needed=='true')&&steps.due.outputs.phase=='predeadline')||(steps.due.outputs.phase=='night'&&steps.night-ready.outputs.allowed=='true'&&(steps.readback.outcome=='success'||steps.immutable-readback.outcome=='success')))
+        if: always()&&!cancelled()&&steps.runtime.outcome=='success'&&steps.publication-state-verified.outputs.ready=='true'&&((steps.publish.outcome!='success'&&steps.wild4-followup.outputs.needed!='false'&&steps.wild4-followup.outputs.sent!='true'&&(steps.wild4-early.outputs.sent!='true'||steps.wild4-followup.outputs.needed=='true')&&steps.due.outputs.phase=='predeadline')||(steps.due.outputs.phase=='night'&&steps.night-ready.outputs.allowed=='true'&&(steps.readback.outcome=='success'||steps.immutable-readback.outcome=='success')))
         continue-on-error: true
         env:
           GH_TOKEN: ${{github.token}}
@@ -2318,9 +2219,6 @@ jobs:
           gh workflow run 364923281 -f mode=${{steps.due.outputs.phase == 'night' && 'wild4-settle' || 'wild4'}} -f operational_date=${{steps.due.outputs.operational_date}} "${args[@]}"
       - name: Report failed continuation
         if: always() && steps.predeadline-chain.outcome == 'failure'
-        run: exit 1
-      - name: Report failed typed warm capture after the safe continuation
-        if: always() && steps.rescue-warm.outcome == 'failure'
         run: exit 1
   recover-failed-live-continuation:
     name: Recover failed LIVE continuation without private state
@@ -2510,160 +2408,3 @@ jobs:
           from daily_runtime_delivery_v1 import deliver
           deliver(Path('.relay-state'),Path('.relay-output/feed.json'),os.environ['G11_APP_ORIGIN'],attempts=1,include_optional_inputs=False)
           PYCODE
-
-  deliver-saved-missing-morning:
-    name: Deliver audited saved Dec5 predictions without inference
-    needs: operational-day-scope
-    if: >-
-      needs.operational-day-scope.outputs.skip == 'false' &&
-      github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-      inputs.phase == 'same-day-rescue' && inputs.operational_date == '2026-12-05' &&
-      inputs.missing_morning_saved && !inputs.missing_morning_parent &&
-      vars.G11_RELAY_ENABLED == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: write
-      id-token: write
-    env:
-      G11_MISSING_MORNING_SAVED: 'true'
-      G11_MISSING_MORNING_RESCUE: 'true'
-      G11_MISSING_MORNING_APPROVED_SOURCE_SHA: d82ac5fc8aa785fdc68465f8264948113dc52c5a
-      G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
-      G11_OIDC_AUDIENCE: ${{secrets.OIDC_AUD}}
-      PYTHONDONTWRITEBYTECODE: '1'
-      PYTHONUNBUFFERED: '1'
-      TZ: Asia/Tokyo
-    steps:
-      - name: Checkout reviewed saved-only transport
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Audit public surface before saved state access
-        run: python3 -B scripts/audit_public_surface.py
-      - name: Require actual audit pin and explicit first-attempt context
-        run: python3 -B scripts/saved_missing_morning_delivery_v1.py preflight
-      - name: Require offline read-only rendering and installed memory archive reader
-        run: |
-          set -euo pipefail
-          test -r /usr/lib/x86_64-linux-gnu/libarchive.so.13
-          sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
-            mount --make-rprivate /
-            test -d /sys/class/net/lo
-          ' >/dev/null 2>&1 || { echo 'SAVED_ONLY_OS_ISOLATION_UNAVAILABLE'; exit 1; }
-      - name: Prepare only the existing pinned public Python dependencies
-        uses: ./.github/actions/g11-public-python
-        with:
-          profile: runtime
-      - name: Select exact audited failed-run full checkpoint
-        id: selected
-        env:
-          GH_TOKEN: ${{github.token}}
-        run: python3 -B scripts/audit_saved_missing_morning_v1.py select
-      - name: Restore only the exact audited encrypted checkpoint
-        id: restored
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: .relay-cache/state.tgz.gpg
-          key: ${{steps.selected.outputs.cache_key}}
-          fail-on-cache-miss: true
-      - name: Recheck exact failed-run cache identity after restore
-        env:
-          GH_TOKEN: ${{github.token}}
-        run: python3 -B scripts/audit_saved_missing_morning_v1.py select
-      - name: Authenticate saved state and retain its original snapshot times
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-          SELECTED_CHECKPOINT: ${{steps.selected.outputs.cache_key}}
-          RESTORED_CHECKPOINT: ${{steps.restored.outputs.cache-matched-key}}
-          RESTORED_HIT: ${{steps.restored.outputs.cache-hit}}
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir '${{runner.temp}}/g11-saved-missing-morning-bundle'
-          python3 -B scripts/audit_saved_missing_morning_v1.py extract \
-            --cipher .relay-cache/state.tgz.gpg \
-            --destination '${{runner.temp}}/g11-saved-missing-morning-bundle/state' \
-            --evidence '${{runner.temp}}/g11-saved-missing-morning-bundle/evidence.json' \
-            --source-root '${{runner.temp}}/g11-saved-missing-morning-bundle/source'
-      - name: Render audited saved snapshots offline into a private capsule
-        run: |
-          set -euo pipefail
-          umask 077
-          saved_bundle='${{runner.temp}}/g11-saved-missing-morning-bundle'
-          saved_capsule='${{runner.temp}}/g11-saved-projection-capsule.json'
-          test ! -e "$saved_capsule" && test ! -L "$saved_capsule"
-          saved_script='${{github.workspace}}/scripts/saved_missing_morning_delivery_v1.py'
-          saved_host_netns="$(stat -Lc '%i' /proc/self/ns/net)"
-          saved_python="$(command -v python3)"
-          {
-            sudo -n unshare --mount --net --fork -- /bin/sh -eu -c '
-              mount --make-rprivate /
-              mount --bind "$1" "$1"
-              mount -o remount,bind,ro "$1"
-              exec env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
-                "$4" -B "$2" render --state "$1/state" --source "$1/source" \
-                --evidence "$1/evidence.json" --host-netns "$3"
-            ' saved "$saved_bundle" "$saved_script" "$saved_host_netns" "$saved_python" </dev/null
-          } > "$saved_capsule"
-      - name: Validate capsule and stage only immutable saved projection documents
-        id: staged
-        run: >-
-          python3 -B scripts/saved_missing_morning_delivery_v1.py stage
-          --bundle '${{runner.temp}}/g11-saved-missing-morning-bundle'
-          --capsule '${{runner.temp}}/g11-saved-projection-capsule.json'
-          --cipher .relay-cache/state.tgz.gpg --workspace '${{github.workspace}}'
-      - name: Verify saved nonformal checkpoint eligibility
-        run: python3 -B scripts/checkpoint_authority_eligibility_v1.py --state-root .relay-state --day 2026-12-05
-      - name: Encrypt complete saved projection before publication
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: python3 -B scripts/compact_publication_checkpoint_v1.py full --day 2026-12-05 --reuse false
-      - name: Save and read back the exact complete prepublication checkpoint
-        id: saved-prepublication
-        uses: ./.github/actions/g11-publication-checkpoint
-        with:
-          cache-key: g11-state-v4-published-2026-12-05-${{github.run_id}}-${{github.run_attempt}}-checkpoint
-      - name: Publish saved projection once after current absence and deadline checks
-        id: saved-publish
-        env:
-          G11_SAVED_PREPUBLICATION_FULL_READY: ${{steps.saved-prepublication.outputs.full-ready}}
-        run: |
-          set -euo pipefail
-          oidc="$(curl --fail-with-body --silent --show-error \
-            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            -H 'Accept: application/json' \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${G11_OIDC_AUDIENCE}")"
-          token="$(printf '%s' "$oidc" | jq -er '.value')"
-          G11_SYNC_OIDC="$token" python3 -B scripts/saved_missing_morning_delivery_v1.py publish \
-            --state .relay-state --source .g11-private --feed .relay-output/feed.json \
-            --origin "$G11_APP_ORIGIN"
-      - name: Encrypt complete state including verified delivery receipt
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: python3 -B scripts/compact_publication_checkpoint_v1.py delivery --day 2026-12-05 --reuse false
-      - name: Save and read back the exact complete postdelivery checkpoint
-        id: saved-postdelivery
-        uses: ./.github/actions/g11-publication-checkpoint
-        with:
-          cache-key: g11-state-v4-published-2026-12-05-${{github.run_id}}
-      - name: Require complete postdelivery checkpoint readback
-        run: test '${{steps.saved-postdelivery.outputs.full-ready}}' = true
-      - name: Start existing first LIVE only after verified saved-only delivery
-        if: >-
-          steps.saved-publish.outcome == 'success' &&
-          steps.saved-prepublication.outputs.full-ready == 'true' &&
-          steps.saved-postdelivery.outputs.full-ready == 'true'
-        env:
-          GH_TOKEN: ${{github.token}}
-        run: >-
-          python3 -B scripts/missing_morning_handoff_v1.py --state-root .relay-state
-          --day 2026-12-05 --origin '${{env.G11_APP_ORIGIN}}'
-      - name: Remove only disposable capsule and audit bundle
-        if: always()
-        run: |
-          set -euo pipefail
-          sudo -n rm -rf -- '${{runner.temp}}/g11-saved-missing-morning-bundle'
-          rm -f -- '${{runner.temp}}/g11-saved-projection-capsule.json'

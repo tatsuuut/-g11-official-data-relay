@@ -897,7 +897,6 @@ jobs:
             .github/workflows/g11-free-runner.yml \
             .github/workflows/g11-isolated-live-research.yml \
             .github/workflows/g11-explicit-night-dispatcher.yml \
-            .github/workflows/g11-saved-missing-morning-audit.yml \
             .github/workflows/g11-three-phase-runtime-contract-gate.yml
 
       - name: Verify complete encrypted checkpoints and LIVE publication priority
@@ -993,36 +992,6 @@ jobs:
           python3 -m unittest discover -s scripts -p test_daily_runtime_delivery_v1.py -q
           python3 -m unittest discover -s scripts -p test_critical_saved_publication_v1.py -q
           python3 -m unittest discover -s scripts -p test_saved_rescue_publication_v1.py -v
-
-      - name: Checkout exact previous NIGHT authority and rescue test reference
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
-          ref: d82ac5fc8aa785fdc68465f8264948113dc52c5a
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
-          path: .g11-missing-parent-reference
-          persist-credentials: false
-          fetch-depth: 1
-
-      - name: Verify nonformal missing MORNING lifecycle with the exact retained verifier
-        env:
-          PYTHONPATH: scripts
-          G11_AUTHORITY_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/relay/daily_runtime_authority_v1.py
-          G11_RESCUE_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/relay/delayed_morning_recovery_v1.py
-          G11_OFFICIAL_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/canonical/official_pipeline.py
-          G11_SAVED_PROJECTION_SOURCE_ROOT: ${{github.workspace}}/.g11-missing-parent-reference
-          G11_REQUIRE_ENCRYPTION_TESTS: '1'
-        run: |
-          set -euo pipefail
-          test -s "${G11_AUTHORITY_TEST_MODULE}"
-          test -s "${G11_RESCUE_TEST_MODULE}"
-          test -s "${G11_OFFICIAL_TEST_MODULE}"
-          test -s "${G11_SAVED_PROJECTION_SOURCE_ROOT}/g11/relay/v1.py"
-          test -r /usr/lib/x86_64-linux-gnu/libarchive.so.13
-          python3 -m unittest -q test_missing_morning_rescue_v1 test_missing_morning_bootstrap_integration_v1 test_missing_morning_continuation_v1 test_missing_morning_handoff_v1 test_missing_morning_workflow_v1 test_missing_morning_entry_v1
-          python3 -m unittest -q test_rescue_compact_checkpoint_v1 test_rescue_compact_workflow_v1 test_rescue_live_warm_v1 test_missing_morning_live_capture_v1 test_missing_morning_live_features_v1
-          python3 -m unittest -q test_audit_saved_missing_morning_v1 test_saved_missing_morning_projection_v1 test_saved_missing_morning_abeken_native_v1
-          python3 -m unittest -q test_saved_missing_morning_delivery_v1
 
       - name: Checkout pinned rescue settlement source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

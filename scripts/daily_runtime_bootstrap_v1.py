@@ -85,28 +85,6 @@ def retained_module(state, day):
 
 
 def prepare(state: Path, day: str, phase: str, source: Path) -> dict:
-    from missing_morning_rescue_v1 import has_retained_parent, initial_enabled, verify_parent, verify_boundary, restore_source
-    if has_retained_parent(state, day) and phase != "dry-run":
-        if phase not in {"same-day-rescue", "predeadline", "night"}:
-            raise RuntimeError("MISSING_PARENT_REQUIRES_RESCUE_PHASE")
-        boundary = state / "rescue/boundary.json"
-        if boundary.exists():
-            cert = verify_boundary(state / "rescue", day, allow_night_rollover=(phase == "night"))
-            authority = verify_parent(state, day, cert, allow_night_rollover=(phase == "night"))
-        else:
-            if phase != "same-day-rescue":
-                raise RuntimeError("MISSING_PARENT_BASELINE_NOT_ESTABLISHED")
-            if not initial_enabled(day):
-                raise RuntimeError("MISSING_PARENT_INITIAL_ADMISSION_REQUIRED")
-            authority = verify_parent(state, day)
-        if phase in {"predeadline", "night"} and not (state / "rescue/feed.json").is_file():
-            raise RuntimeError("MISSING_PARENT_BASELINE_NOT_ESTABLISHED")
-        restore_source(state, day, source, allow_night_rollover=(phase == "night"))
-        result = {"checkout_candidate": "false", "frozen": "true",
-                  "source_sha": authority["runtime_source_sha"], "missing_morning_parent": "true"}
-        if phase in {"predeadline", "night"}:
-            result.update(rescue_bootstrap="true", d16="true")
-        return result
     if phase == "same-day-rescue":
         if day != datetime.now(timezone(timedelta(hours=9))).date().isoformat():
             raise RuntimeError("RESCUE_CURRENT_DAY_ONLY")
@@ -183,23 +161,6 @@ def prepare(state: Path, day: str, phase: str, source: Path) -> dict:
 def recovery_route(state, day, phase, now=None):
     now = now or datetime.now(timezone(timedelta(hours=9)))
     result = {"operational_date":day, "phase":phase, "recovery_route":"UNCHANGED"}
-    from missing_morning_rescue_v1 import has_retained_parent, initial_enabled, verify_parent, verify_boundary
-    if has_retained_parent(state, day) and phase in {"morning", "predeadline", "auto", "same-day-rescue"}:
-        # The helper uses the real clock; the legacy now parameter cannot
-        # backdate this new boundary or manufacture a normal MORNING.
-        verify_parent(state, day)
-        boundary = state / "rescue/boundary.json"
-        if boundary.exists():
-            verify_boundary(state / "rescue", day)
-        elif not initial_enabled(day):
-            raise RuntimeError("MISSING_PARENT_INITIAL_ADMISSION_REQUIRED")
-        if (state / "rescue/feed.json").is_file():
-            return {**result, "phase": "predeadline", "missing_morning_parent": "true",
-                    "recovery_route": "SAVED_MISSING_MORNING_RESCUE_CONTINUATION"}
-        if len(list((state / "recovery-failures" / day).glob("*.json"))) >= 2:
-            raise RuntimeError("DELAYED_RECOVERY:BOUNDED_ATTEMPTS_EXHAUSTED")
-        return {**result, "phase": "same-day-rescue", "missing_morning_parent": "true",
-                "recovery_route": "PREVIOUS_NIGHT_MISSING_MORNING_RESCUE"}
     if day < "2026-10-17" or day != now.date().isoformat() or now.hour < 8 or phase not in {"morning","predeadline","auto"}:
         return result
     path = state / "relay-state.json"

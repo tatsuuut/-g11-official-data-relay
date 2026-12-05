@@ -413,51 +413,8 @@ def morning_arm_event(event: dict, now: datetime) -> bool:
             and run.get("path") == ".github/workflows/g11-free-runner.yml"
             and run.get("name") == "runtime sync" and run.get("status") == "completed"
             and run.get("conclusion") == "success"
-            and type(run.get("id")) is int and run["id"] > 0
-            and type(run.get("run_attempt")) is int and run["run_attempt"] > 0
             and run.get("event") in {"schedule", "workflow_dispatch", "push"}
             and created.tzinfo is not None and created.astimezone(JST).date() == now.date())
-
-
-def morning_runtime_completed(run: dict, token: str) -> bool:
-    """Verify this exact successful attempt ran the runtime and app readback.
-
-    A successful public scope check can skip the entire private runtime. Its
-    workflow conclusion alone is not a completed MORNING or a saved feed.
-    The saved MORNING is verified separately; an earlier bootstrap dispatch
-    is not a prerequisite for this independent handoff.
-    """
-    url = (f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{run['id']}"
-           f"/attempts/{run['run_attempt']}/jobs?per_page=100")
-    data = _get(url, token)
-    jobs, total = data.get("jobs"), data.get("total_count")
-    if (not isinstance(jobs, list) or type(total) is not int or total < 0
-            or len(jobs) != total):
-        raise ValueError("MORNING_ARM_JOB_LIST_INCOMPLETE")
-    if (any(not isinstance(job, dict) or type(job.get("id")) is not int
-            or job["id"] <= 0 or job.get("run_id") != run["id"]
-            or job.get("run_attempt") != run["run_attempt"] for job in jobs)
-            or len({job["id"] for job in jobs}) != total):
-        raise ValueError("MORNING_ARM_JOB_LIST_BINDING")
-    required = {
-        "Run the private fail-closed relay",
-        "Verify source identity and projected app readback",
-    }
-    completed = 0
-    for job in jobs:
-        if job.get("status") != "completed" or job.get("conclusion") != "success":
-            continue
-        steps = job.get("steps")
-        if not isinstance(steps, list):
-            continue
-        evidence = [step for step in steps if isinstance(step, dict)
-                    and step.get("name") in required]
-        if (len(evidence) == len(required)
-                and {step["name"] for step in evidence} == required
-                and all(step.get("status") == "completed" and step.get("conclusion") == "success"
-                        for step in evidence)):
-            completed += 1
-    return completed == 1
 
 
 def active_runtime_before_arm(token: str) -> bool:
@@ -493,11 +450,9 @@ def arm_morning_handoff(*, clock=lambda: datetime.now(JST), sleep=time.sleep) ->
     expected_day = os.environ.get("G11_ARM_MORNING_DAY") or None
     expected_authority = os.environ.get("G11_ARM_MORNING_AUTHORITY") or None
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
-        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        if expected_day or expected_authority or not morning_arm_event(event, now):
+        if expected_day or expected_authority or not morning_arm_event(
+                json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()), now):
             return "NOT_VERIFIED_MORNING_EVENT"
-        if not morning_runtime_completed(event["workflow_run"], os.environ["GH_TOKEN"]):
-            return "NOT_VERIFIED_MORNING_COMPLETION"
     elif (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or expected_day != now.date().isoformat()
             or not expected_authority or re.fullmatch(r"[0-9a-f]{64}", expected_authority) is None):
@@ -506,19 +461,12 @@ def arm_morning_handoff(*, clock=lambda: datetime.now(JST), sleep=time.sleep) ->
     day = now.date().isoformat()
     # This cheap saved-only view avoids opening large feeds after ordinary
     # successful LIVE/NIGHT completions. The full authority is verified below.
-    try:
-        summary = _get(f"{origin}/api/g11-feed?view=wild4-day-binding&date={day}")
-    except HTTPError as exc:
-        if exc.code != 404:
-            raise
-        return "MORNING_NOT_PUBLISHED"
+    summary = _get(f"{origin}/api/g11-feed?view=wild4-day-binding&date={day}")
     if summary.get("operational_date_jst") != day or summary.get("status") != "PASS":
         return "MORNING_NOT_PUBLISHED"
     if summary.get("stage") != "MORNING":
         return "ALREADY_LIVE_OR_CLOSED"
-    feed = day_feed(origin, day)
-    if not feed:
-        return "MORNING_NOT_PUBLISHED"
+    feed = _get(f"{origin}/api/g11-feed?date={day}")
     plan = morning_arm_plan(feed, now, expected_day, expected_authority)
     if now >= plan["last"]:
         return "NIGHT_HANDOFF"

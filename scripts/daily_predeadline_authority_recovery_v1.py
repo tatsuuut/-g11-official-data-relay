@@ -7,7 +7,7 @@ every real LOCK against its prior SHA and the morning deadline plan.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import gzip
 import hashlib
@@ -16,7 +16,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import types
 
 DAY = "2026-10-04"
 RESEARCH_NAMES = frozenset(
@@ -455,11 +454,9 @@ def main():
         state = Path(sys.argv[sys.argv.index("--state-root") + 1]).resolve()
         if (state / "rescue/feed.json").is_file():
             sys.path.insert(0, str(Path.cwd()))
-            # Establish the typed rescue before compatibility imports can
-            # trigger the retained package's ordinary CLI authority gate.
-            with _missing_morning_runtime_scope(state, day):
-                _delayed_predeadline_with_inputs(state, day,
-                    Path(sys.argv[sys.argv.index("--feed-output") + 1]),
+            from rescue_night_result_parser_v1 import official_input_compatibility
+            with official_input_compatibility():
+                run(state, day, Path(sys.argv[sys.argv.index("--feed-output") + 1]),
                     sys.argv[sys.argv.index("--public-run-id") + 1])
             return 0
     if mode == "predeadline" and _run_same_day_rescue_predeadline(day):
@@ -583,20 +580,12 @@ def certificate(state, day, now=None, *, allow_night_rollover=False):
             and cert.get("immutable") is True and cert.get("canonical_morning_promoted") is False
             and cert.get("research_eligible") is False and cert.get("same_day_results_used") is False
             and digest == sha(canonical(unsigned)), "CERTIFICATE")
-    from missing_morning_rescue_v1 import is_missing_parent, verify_parent
-    if is_missing_parent(cert):
-        # This typed nonformal lane has no current-day canonical authority.
-        # Its complete previous NIGHT, pinned source/models, actual clock and
-        # absence of current canonical state must be verified independently.
-        parent = verify_parent(state, day, cert, allow_night_rollover=allow_night_rollover)
-        parent_sha = parent["authority_sha256"]
-    else:
-        parent = json.loads((state / "daily-runtime" / day / "authority.json").read_bytes())
-        parent_unsigned = dict(parent)
-        parent_sha = parent_unsigned.pop("authority_sha256", None)
-        require(parent_sha == sha(canonical(parent_unsigned)) == cert.get("parent_authority_sha256")
-                and parent.get("operational_date_jst") == day and parent.get("immutable") is True,
-                "PARENT_AUTHORITY")
+    parent = json.loads((state / "daily-runtime" / day / "authority.json").read_bytes())
+    parent_unsigned = dict(parent)
+    parent_sha = parent_unsigned.pop("authority_sha256", None)
+    require(parent_sha == sha(canonical(parent_unsigned)) == cert.get("parent_authority_sha256")
+            and parent.get("operational_date_jst") == day and parent.get("immutable") is True,
+            "PARENT_AUTHORITY")
     meta = json.loads((state / "relay-state.json").read_bytes())
     require(meta.get("OPERATIONAL_DATE_JST") == day and meta.get("MORNING_COMPLETE") is False
             and not any((state / "store/snapshots/morning").glob("*.json")), "NORMAL_LOCK_CONFLICT")
@@ -696,122 +685,7 @@ def append_projection(accepted, incoming, now):
     out["source"] = deepcopy(incoming["source"])
     return out, additions
 
-@contextmanager
-def _missing_morning_runtime_scope(state, day, *, allow_night_rollover=False):
-    """Select only the explicitly typed rescue parent adapter, never a fallback."""
-    from missing_morning_rescue_v1 import is_missing_parent, scoped_runtime
-    path = Path(state) / "rescue/boundary.json"
-    if path.is_file() and is_missing_parent(json.loads(path.read_bytes())):
-        original_argv = sys.argv
-        try:
-            # scoped_runtime verifies the retained parent before importing the
-            # private package. Import it as a library, not as a second CLI;
-            # restore the real arguments before any continuation work runs.
-            sys.argv = [original_argv[0]]
-            with scoped_runtime(state, day, Path.cwd(), allow_night_rollover=allow_night_rollover):
-                sys.argv = original_argv
-                yield
-        finally:
-            sys.argv = original_argv
-    else:
-        yield
-
-
 def run(state, day, output, run_id):
-    with _missing_morning_runtime_scope(state, day):
-        from missing_morning_rescue_v1 import is_missing_parent
-        if is_missing_parent(certificate(state, day)):
-            return _delayed_predeadline_with_inputs(state, day, output, run_id)
-        return _run_delayed_predeadline(state, day, output, run_id)
-
-
-def _delayed_predeadline_with_inputs(state, day, output, run_id):
-    from missing_morning_rescue_v1 import is_missing_parent
-    from rescue_night_result_parser_v1 import official_input_compatibility
-    boundary = Path(state) / 'rescue/boundary.json'
-    if boundary.is_file() and is_missing_parent(json.loads(boundary.read_bytes())):
-        from g11.canonical import official_pipeline as official
-        from missing_morning_live_capture_v1 import capture_scope
-        # Establish the reviewed native window before compatibility adapters
-        # enter; keep its receipt checks active through prediction/projection.
-        with capture_scope(official, state, day, source_root=Path.cwd()) as capture:
-            with official_input_compatibility():
-                return _run_delayed_predeadline(state, day, output, run_id, capture=capture)
-    with official_input_compatibility():
-        return _run_delayed_predeadline(state, day, output, run_id)
-
-
-@contextmanager
-def _missing_morning_live_features(verified_cert):
-    """Reconstruct saved MORNING features with the unchanged native LIVE reader.
-
-    The caller has already verified the typed parent, source and models. A
-    library import also installs the historical initial-MORNING two-minute
-    filter; that global filter must not filter a saved LIVE input packet.
-    Only the native raw-record reader receives a private dataset facade.
-    """
-    from missing_morning_rescue_v1 import (INITIAL_APPROVED_SOURCE_SHA,
-        INITIAL_DAY, is_missing_parent)
-    if not is_missing_parent(verified_cert):
-        yield
-        return
-    require(verified_cert.get('operational_date_jst') == INITIAL_DAY
-        and verified_cert.get('runtime_source_sha') == INITIAL_APPROVED_SOURCE_SHA,
-        'MISSING_MORNING_LIVE_FEATURE_SCOPE')
-    from g11.growth_p3.v1_1 import true_ai_head_adoption_v1 as head
-    from g11.relay import rescue_entry_v2 as entry
-    from g11.true_ai.v1.src import true_ai_dataset_v1 as dataset
-    pins = {
-        'g11/growth_p3/v1_1/true_ai_head_adoption_v1.py':
-            (head, 'ed9bb2886468c1a24dcdad627724989762594132846021939f6af865cc9c2a1f'),
-        'g11/relay/rescue_entry_v2.py':
-            (entry, '1becd13b51e770800f5bd8846851a6685c95bba32e1a4616d4814e17493ab81e'),
-        'g11/true_ai/v1/src/true_ai_dataset_v1.py':
-            (dataset, '4cf1ede473c7399d88b5f476d17e21f1b37d7ed01e727718882f388a6f816502'),
-        'g11/true_ai/v1/src/true_ai_contract_v1.py':
-            (dataset.CONTRACT, '5dafd6504f31e707829776f6f0f8253c0889429256974d56b54cd0f58339071d'),
-    }
-    source = Path.cwd().resolve()
-    files = verified_cert.get('source_files', {})
-    for name, (module, digest) in pins.items():
-        path = Path(module.__file__)
-        require(path.is_file() and not path.is_symlink()
-            and path.resolve() == source / name
-            and files.get(name) == digest and sha(path.read_bytes()) == digest,
-            'MISSING_MORNING_LIVE_FEATURE_SOURCE:' + name)
-    original = head._raw_record
-    native = entry._ORIGINAL_TRUE_AI_BUILD
-    legacy = entry._future_only_true_ai_batch
-    require(head.DATASET is dataset and head.CONTRACT is dataset.CONTRACT
-        and original.__globals__ is vars(head)
-        and native.__globals__ is vars(dataset)
-        and legacy.__globals__ is vars(entry)
-        and dataset.build_morning_feature_batch is legacy
-        and Path(original.__code__.co_filename).resolve() == Path(head.__file__).resolve()
-        and Path(native.__code__.co_filename).resolve() == Path(dataset.__file__).resolve()
-        and Path(legacy.__code__.co_filename).resolve() == Path(entry.__file__).resolve()
-        and original.__name__ == '_raw_record'
-        and native.__name__ == 'build_morning_feature_batch',
-        'MISSING_MORNING_LIVE_FEATURE_BINDING')
-    facade = types.ModuleType(dataset.__name__)
-    vars(facade).update(vars(dataset))
-    facade.build_morning_feature_batch = native
-    namespace = dict(original.__globals__)
-    namespace['DATASET'] = facade
-    reader = types.FunctionType(original.__code__, namespace, original.__name__,
-        original.__defaults__, original.__closure__)
-    reader.__kwdefaults__ = original.__kwdefaults__
-    reader.__annotations__ = original.__annotations__
-    head._raw_record = reader
-    try:
-        yield
-    finally:
-        head._raw_record = original
-        require(dataset.build_morning_feature_batch is legacy,
-            'MISSING_MORNING_LIVE_FEATURE_FILTER_MUTATED')
-
-
-def _run_delayed_predeadline(state, day, output, run_id, *, capture=None):
     cert = certificate(state, day)
     # Import without the normal CLI auto-run hook, then verify the accepted
     # rescue certificate, pinned source and both model inventories below.
@@ -869,15 +743,7 @@ def _run_delayed_predeadline(state, day, output, run_id, *, capture=None):
     runner = LiveRunner(store)
     started = clock()
     eligible = timely_keys(baseline["races"], started)
-    from missing_morning_rescue_v1 import is_missing_parent
-    if is_missing_parent(cert):
-        require(callable(capture), "MISSING_MORNING_REVIEWED_CAPTURE_REQUIRED")
-        from rescue_live_warm_v1 import request_budget
-        capture_budget = request_budget(state, day, run_id, cert, output.parent)
-        acquisition = capture(runner, max_requests=capture_budget, early_wait_seconds=0)
-    else:
-        capture_budget = 8
-        acquisition = runner.run_due_predeadline(max_requests=8, early_wait_seconds=0)
+    acquisition = runner.run_due_predeadline(max_requests=8, early_wait_seconds=0)
     prediction = runner.run_due_predeadline_predictions()
     # Independent prospective WILD input can be admitted now for future races.
     # Keep it outside canonical morning authority and never block P3/V4 delivery.
@@ -912,9 +778,8 @@ def _run_delayed_predeadline(state, day, output, run_id, *, capture=None):
         print("G11_RESCUE_WILD_PROSPECTIVE_INPUT=READY", flush=True)
     except Exception as exc:
         print("G11_RESCUE_WILD_PROSPECTIVE_INPUT_UNAVAILABLE:" + type(exc).__name__ + ":" + str(exc), flush=True)
-    with _missing_morning_live_features(cert):
-        live_publish = p3.publish_ready_live(store, store_path / "snapshots/morning",
-            timely_keys(baseline["races"], clock()), deadlines_jst=deadlines)
+    live_publish = p3.publish_ready_live(store, store_path / "snapshots/morning",
+        timely_keys(baseline["races"], clock()), deadlines_jst=deadlines)
     live_rows, _ = p3.load_public_live_projection(store, sorted(rescued))
     _, v4_rows = feedlib._abeken_public_projection(root, "PREDEADLINE", day, set(rescued))
     out = deepcopy(baseline)
@@ -928,15 +793,10 @@ def _run_delayed_predeadline(state, day, output, run_id, *, capture=None):
             receipt = receipts[p3.live_snapshot_name(key)]
             require(receipt["snapshot_sha256"] == pre["snapshot_sha256"], "P3_LIVE_READBACK")
             row["predeadline"] = pre
-            # Use the actual native capture and saved FINAL. The reviewed
-            # typed T-10 adapter retains the original T-7 plan and real clocks.
+            # The existing collector captures at T-7. Project that actual lock
+            # into the accepted FINAL slot; do not invent an EARLY prediction.
             captured = datetime.fromisoformat(pre["captured_at_jst"])
-            if is_missing_parent(cert):
-                from predeadline_capture_window_v1 import captured_in_window
-                require(captured_in_window(deadlines[key] - timedelta(minutes=7), deadlines[key], captured),
-                        "LIVE_VERIFIED_CAPTURE_WINDOW")
-            else:
-                require(deadlines[key] - timedelta(minutes=7) <= captured < deadlines[key], "LIVE_T7_WINDOW")
+            require(deadlines[key] - timedelta(minutes=7) <= captured < deadlines[key], "LIVE_T7_WINDOW")
             morning_sha = row["same_day_rescue_lock"]["p3_snapshot_sha256"]
             row["p3_morning_snapshot_sha256"] = morning_sha
             row["pre_race_v2"] = {"schema": "G11_PRE_RACE_DUAL_LOCK_V2", "current_stage": "FINAL", "early": None,
@@ -984,8 +844,6 @@ def _run_delayed_predeadline(state, day, output, run_id, *, capture=None):
         "RESCUE_FUTURE_RACE_COUNT": len(eligible), "RESCUE_EXPIRED_RACE_COUNT": len(rescued)-len(eligible),
         "LAST_RACE_DEADLINE_JST": max(deadlines.values()).isoformat(),
         "STARTED_AT_JST": started.isoformat(), "ACQUISITION": acquisition,
-        "CAPTURE_STAGE": os.environ.get('G11_RESCUE_CAPTURE_STAGE', 'critical'),
-        "CAPTURE_BUDGET": capture_budget,
         "PREDICTION": prediction, "P3_LIVE": live_publish,
         "CANONICAL_MORNING_PROMOTED": False, "MORNING_IMMUTABLE": True,
         "NORMAL_SNAPSHOTS_IMMUTABLE": True, "MODELS_IMMUTABLE": True,
@@ -1324,13 +1182,6 @@ def rescue_night_delta(accepted, out, base_sha):
 
 
 def run_delayed_night(state, day, output, origin):
-    # The same scope covers acquisition, waiting, saved replay and rollover.
-    # It restores the imported verifier even when any existing NIGHT gate fails.
-    with _missing_morning_runtime_scope(state, day, allow_night_rollover=True):
-        return _run_delayed_night(state, day, output, origin)
-
-
-def _run_delayed_night(state, day, output, origin):
     Path(".relay-output").mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     cert=certificate(state, day, allow_night_rollover=True)

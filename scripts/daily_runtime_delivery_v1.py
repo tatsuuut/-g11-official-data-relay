@@ -1167,17 +1167,9 @@ def deliver_rescue(state, feed_path, origin, attempts, pause):
     day = cert.get('operational_date_jst', '')
     delayed = cert.get('schema') == 'G11_DELAYED_MORNING_RECOVERY_BOUNDARY_V1' and day >= '2026-10-16'
     if delayed:
-        from missing_morning_rescue_v1 import is_missing_parent, verify_boundary
-        if is_missing_parent(cert):
-            # Verify the retained previous NIGHT and isolated models; never
-            # manufacture today's authority to enter ordinary transport.
-            verified = verify_boundary(state / 'rescue', day)
-            require(verified == cert, 'DELAYED_RECOVERY_BOUNDARY_CHANGED')
-        else:
-            parent = json.loads((state / 'daily-runtime' / day / 'authority.json').read_bytes())
-            require(parent['authority_sha256'] == cert.get('parent_authority_sha256'),
-                    'DELAYED_RECOVERY_PARENT')
-        require(cert.get('canonical_morning_promoted') is False
+        parent = json.loads((state / 'daily-runtime' / day / 'authority.json').read_bytes())
+        require(parent['authority_sha256'] == cert.get('parent_authority_sha256')
+                and cert.get('canonical_morning_promoted') is False
                 and cert.get('research_eligible') is False
                 and cert.get('same_day_results_used') is False
                 and cert.get('safety_margin_seconds') == 300, 'DELAYED_RECOVERY_PARENT')

@@ -204,21 +204,12 @@ class MorningArmTests(unittest.TestCase):
             'canonical_authorities': {'growth_p3': {'status': 'LOCKED', 'app_readback_status': 'PASS'}},
             'races': [{'deadline_jst': self.day + 'T08:35:00+09:00'},
                       {'deadline_jst': self.day + 'T08:58:00+09:00'}]}
-        self.event = {'workflow_run': {'id': 43800000001, 'run_attempt': 1,
-            'name': 'runtime sync', 'path': '.github/workflows/g11-free-runner.yml',
+        self.event = {'workflow_run': {'name': 'runtime sync', 'path': '.github/workflows/g11-free-runner.yml',
             'head_branch': 'main', 'head_repository': {'full_name': REPOSITORY}, 'status': 'completed',
             'conclusion': 'success', 'event': 'schedule', 'created_at': '2026-11-17T20:44:46Z'}}
-        self.jobs = {'total_count': 1, 'jobs': [{'id': 130000000001,
-            'run_id': self.event['workflow_run']['id'], 'run_attempt': 1,
-            'name': 'runtime', 'status': 'completed', 'conclusion': 'success',
-            'steps': [{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in (
-                'Run the private fail-closed relay',
-                'Verify source identity and projected app readback',
-                'Bootstrap PREDEADLINE after a verified public MORNING')]}]}
 
     def exercise(self, at='05:57:31', *, continuation=False, fresh=None, active=False,
-                 incomplete=False, event=None, env_extra=None, jump_day=False, summary_stage='MORNING',
-                 jobs=None, summary_error=None, feed_error=None):
+                 incomplete=False, event=None, env_extra=None, jump_day=False, summary_stage='MORNING'):
         import copy, io, json, os, tempfile
         from contextlib import redirect_stdout
         from datetime import timedelta
@@ -232,19 +223,9 @@ class MorningArmTests(unittest.TestCase):
         full_reads = []
         def get(url, token=None):
             urls.append(url)
-            if '/actions/runs/' in url and '/attempts/' in url:
-                source = (event or self.event)['workflow_run']
-                self.assertEqual(url, f'https://api.github.com/repos/{REPOSITORY}/actions/runs/'
-                    f"{source['id']}/attempts/{source['run_attempt']}/jobs?per_page=100")
-                self.assertEqual(token, 'fixture-only')
-                return copy.deepcopy(self.jobs if jobs is None else jobs)
             if '/api/g11-feed?view=wild4-day-binding' in url:
-                if summary_error is not None:
-                    raise summary_error
                 return {'operational_date_jst': self.day, 'status': 'PASS', 'stage': summary_stage}
             if '/api/g11-feed?date=' in url:
-                if feed_error is not None:
-                    raise feed_error
                 full_reads.append(url)
                 return copy.deepcopy(self.feed if len(full_reads) == 1 or fresh is None else fresh)
             self.assertIn('/actions/workflows/g11-free-runner.yml/runs?', url)
@@ -283,89 +264,7 @@ class MorningArmTests(unittest.TestCase):
         self.assertEqual(posts, []);self.assertEqual(clients, 1);self.assertEqual(len(dispatches), 1)
         self.assertEqual(dispatches[0].args[1:], (self.day, 500, 12, 'bootstrap'))
         self.assertEqual(self.feed, before)
-        self.assertTrue(all('/api/g11-feed?' in u or '/actions/workflows/' in u
-                            or '/actions/runs/43800000001/attempts/1/jobs?' in u for u in urls))
-
-    def test_dec5_0539_scope_only_success_does_not_read_site_or_arm(self):
-        self.day = '2026-12-05'
-        self.event['workflow_run'].update(id=47420833509, created_at='2026-12-04T20:39:39Z')
-        jobs = {'total_count': 2, 'jobs': [
-            {'id': 145348616999, 'run_id': 47420833509, 'run_attempt': 1,
-             'name': 'operational-day-scope', 'status': 'completed', 'conclusion': 'success',
-             'steps': [{'name': 'Respect explicitly excluded day before private state restoration',
-                        'status': 'completed', 'conclusion': 'success'}]},
-            {'id': 145348696992, 'run_id': 47420833509, 'run_attempt': 1,
-             'name': "github.event_name == 'workflow_dispatch' && inputs.phase || 'runtime'",
-             'status': 'completed', 'conclusion': 'skipped', 'steps': None}]}
-        # Site was actually 404. It must not be consulted for a scope-only success,
-        # even if the completion event itself arrives after the morning opens.
-        for at in ('05:39:57', '06:30:00'):
-            with self.subTest(at=at):
-                result, sleeps, posts, dispatches, clients, urls = self.exercise(at, jobs=jobs,
-                    summary_error=HTTPError('unused', 404, 'DAY_FEED_NOT_YET_PUBLISHED', {}, None))
-                self.assertEqual(result, 'NOT_VERIFIED_MORNING_COMPLETION')
-                self.assertEqual((sleeps, posts, dispatches, clients), ([], [], [], 0))
-                self.assertEqual(len(urls), 1)
-                self.assertIn('/actions/runs/47420833509/attempts/1/jobs?', urls[0])
-
-    def test_dec5_completed_runtime_with_saved_morning_still_arms(self):
-        self.day = '2026-12-05'
-        self.feed['operational_date_jst'] = self.day
-        self.feed['daily_runtime']['operational_date_jst'] = self.day
-        for row in self.feed['races']:
-            row['deadline_jst'] = self.day + row['deadline_jst'][10:]
-        self.event['workflow_run']['created_at'] = '2026-12-04T21:20:00Z'
-        result, sleeps, posts, dispatches, clients, _ = self.exercise('06:35:00')
-        self.assertEqual(result, 'DISPATCH_ACCEPTED')
-        self.assertEqual(sum(sleeps), 100 * 60)
-        self.assertEqual((posts, clients, len(dispatches)), ([], 1, 1))
-        self.assertEqual(dispatches[0].args[1:], (self.day, 500, 12, 'bootstrap'))
-
-    def test_runtime_or_morning_publication_step_must_really_complete(self):
-        for index in range(2):
-            for conclusion in ('skipped', 'failure'):
-                jobs = copy.deepcopy(self.jobs)
-                jobs['jobs'][0]['steps'][index]['conclusion'] = conclusion
-                with self.subTest(step=index, conclusion=conclusion):
-                    result, sleeps, posts, dispatches, clients, urls = self.exercise(jobs=jobs)
-                    self.assertEqual(result, 'NOT_VERIFIED_MORNING_COMPLETION')
-                    self.assertEqual((sleeps, posts, dispatches, clients), ([], [], [], 0))
-                    self.assertEqual(len(urls), 1)
-
-    def test_saved_morning_handoff_does_not_depend_on_earlier_bootstrap_dispatch(self):
-        jobs = copy.deepcopy(self.jobs)
-        jobs['jobs'][0]['steps'][2]['conclusion'] = 'skipped'
-        result, _, posts, dispatches, clients, _ = self.exercise(jobs=jobs)
-        self.assertEqual(result, 'DISPATCH_ACCEPTED')
-        self.assertEqual((posts, clients, len(dispatches)), ([], 1, 1))
-
-    def test_incomplete_or_wrong_attempt_job_proof_cannot_arm(self):
-        candidates = []
-        incomplete = copy.deepcopy(self.jobs); incomplete['total_count'] = 2
-        candidates.append((incomplete, 'MORNING_ARM_JOB_LIST_INCOMPLETE'))
-        for field, value in (('run_id', 99), ('run_attempt', 2)):
-            jobs = copy.deepcopy(self.jobs); jobs['jobs'][0][field] = value
-            candidates.append((jobs, 'MORNING_ARM_JOB_LIST_BINDING'))
-        duplicate = copy.deepcopy(self.jobs)
-        duplicate['jobs'].append(copy.deepcopy(duplicate['jobs'][0])); duplicate['total_count'] = 2
-        candidates.append((duplicate, 'MORNING_ARM_JOB_LIST_BINDING'))
-        for jobs, error in candidates:
-            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                self.exercise(jobs=jobs)
-
-    def test_missing_saved_morning_is_held_but_other_readback_errors_remain_errors(self):
-        for argument in ('summary_error', 'feed_error'):
-            with self.subTest(argument=argument):
-                result, sleeps, posts, dispatches, clients, _ = self.exercise(**{
-                    argument: HTTPError('unused', 404, 'DAY_FEED_NOT_YET_PUBLISHED', {}, None)})
-                self.assertEqual(result, 'MORNING_NOT_PUBLISHED')
-                self.assertEqual((sleeps, posts, dispatches, clients), ([], [], [], 0))
-                for status in (403, 500):
-                    with self.assertRaises(HTTPError) as raised:
-                        self.exercise(**{argument: HTTPError('unused', status, 'unavailable', {}, None)})
-                    self.assertEqual(raised.exception.code, status)
-                with self.assertRaises(TimeoutError):
-                    self.exercise(**{argument: TimeoutError('readback timeout')})
+        self.assertTrue(all('/api/g11-feed?' in u or '/actions/workflows/' in u for u in urls))
 
     def test_long_early_morning_wait_has_one_bounded_metadata_only_continuation(self):
         result, sleeps, posts, dispatches, clients, _ = self.exercise('02:20:00')
@@ -384,7 +283,7 @@ class MorningArmTests(unittest.TestCase):
         for stage in ('PREDEADLINE', 'NIGHT'):
             result, sleeps, posts, dispatches, _, urls = self.exercise(summary_stage=stage)
             self.assertEqual(result, 'ALREADY_LIVE_OR_CLOSED');self.assertEqual(sleeps, [])
-            self.assertEqual((posts, dispatches), ([], []));self.assertEqual(len(urls), 2)
+            self.assertEqual((posts, dispatches), ([], []));self.assertEqual(len(urls), 1)
 
     def test_missing_or_changed_authority_and_wrong_morning_binding_are_held(self):
         import copy

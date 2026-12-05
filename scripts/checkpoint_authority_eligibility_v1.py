@@ -23,22 +23,6 @@ def eligible(state, day, *, load_retained=None, verify_rescue=None):
     state = Path(state)
     require(date.fromisoformat(day).isoformat() == day, "DAY_FORMAT")
     require(state.is_dir() and not state.is_symlink(), "STATE_ROOT")
-    rescue = state / "rescue/boundary.json"
-    if rescue.is_file():
-        from missing_morning_rescue_v1 import is_missing_parent, verify_boundary
-        candidate = json.loads(rescue.read_bytes())
-        if is_missing_parent(candidate):
-            # Only this explicitly typed nonformal boundary may be retained
-            # without today's canonical authority. The helper verifies both
-            # model inventories and the complete immutable previous NIGHT.
-            cert = verify_boundary(state / "rescue", day, allow_night_rollover=True)
-            require(cert == candidate, "RESCUE_BOUNDARY_CHANGED")
-            return {"status": "NONFORMAL_RESCUE_BOUNDARY_VERIFIED", "ready": True,
-                    "operational_date_jst": day,
-                    "authority_sha256": cert["authority_sha256"],
-                    "bootstrap_mode": cert["bootstrap_mode"],
-                    "morning_complete": False, "canonical_morning_promoted": False,
-                    "operation_success_proven": False, "state_mutated": False}
     implementation = (load_retained or retained_module)(state, day)
     owner = implementation.load(state, day)
     require(owner.get("operational_date_jst") == day and owner.get("immutable") is True,
