@@ -5,7 +5,7 @@ rescue modules. Collectors, scorers and Site transport are explicit doubles;
 parent verification, archive restoration, boundary checks, public LIVE/NIGHT
 orchestration and checkpoint eligibility execute their production code.
 """
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 from datetime import datetime
 import importlib.util
@@ -96,6 +96,14 @@ class RetainedMissingMorningContinuationTests(unittest.TestCase):
         self.accepted = None
         self.accepted_raw = None
         self._install_private_doubles()
+        # This lifecycle fixture already doubles the collector and predictor.
+        # Separate exact-source suites exercise their capture/feature adapters.
+        for p in (patch.object(live, '_missing_morning_live_features', side_effect=lambda _cert: nullcontext()),
+                  patch('missing_morning_live_capture_v1.capture_scope',
+                        side_effect=lambda *_args, **_kwargs: nullcontext(
+                            lambda runner, **kwargs: runner.run_due_predeadline(**kwargs))),
+                  patch('rescue_night_result_parser_v1.official_input_compatibility', side_effect=nullcontext)):
+            p.start(); self.addCleanup(p.stop)
         previous = deepcopy(self.fixture["feed"])
         previous["transport"] = {"canonical_feed_sha256": self.fixture["checkpoint"]["feed_sha256"]}
         with patch("predeadline_watchdog_v1._get", side_effect=[previous, HTTPError("fixture", 404, "absent", {}, None)]):

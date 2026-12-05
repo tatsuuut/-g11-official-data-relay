@@ -131,6 +131,9 @@ def _decrypt_selected(archive, delta_key):
 
 def inspect_recovery(day, delta_key, cache_hit, full_key):
     """Authenticate the exact remote delta before selecting its physical base."""
+    if delta_key.startswith('g11-state-v4-rescue-delta-'):
+        from rescue_compact_checkpoint_v1 import inspect_recovery as inspect_typed
+        return inspect_typed(day, delta_key, cache_hit, full_key)
     PROOF.unlink(missing_ok=True)
     datetime.strptime(day, '%Y-%m-%d')
     require(day >= EFFECTIVE_FROM and cache_hit == 'true', 'EXACT_DELTA_READBACK')
@@ -178,8 +181,11 @@ def _protected_base(manifest, owner):
                 for name in names), 'PROTECTED_BASE_CHANGED')
 
 
-def replay(day, base_key):
+def replay(day, base_key, delta_key=''):
     """Apply one cumulative delta; retain the real full key/cipher/base index."""
+    if delta_key.startswith('g11-state-v4-rescue-delta-'):
+        from rescue_compact_checkpoint_v1 import restore as restore_typed
+        return restore_typed(day, base_key, delta_key)
     proof = json.loads(PROOF.read_bytes())
     require(proof.get('schema') == SCHEMA and proof.get('day') == day
             and proof.get('base_key') == base_key and checkpoint.checkpoint_day(base_key) == day
@@ -228,7 +234,7 @@ def main():
     if args.mode == 'inspect-recovery':
         inspect_recovery(args.day, args.delta_key, args.cache_hit, args.full_key)
     else:
-        replay(args.day, args.base_key)
+        replay(args.day, args.base_key, args.delta_key)
 
 
 if __name__ == '__main__':

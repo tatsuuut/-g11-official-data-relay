@@ -1,0 +1,69 @@
+name: Reuse verified typed LIVE capture slots
+description: Publish first, then reuse only unspent slots in one independently persisted warm pass.
+inputs:
+  day:
+    description: Exact verified nonformal operational day.
+    required: true
+  encryption-secret:
+    description: Existing checkpoint secret; never passed to the native capture process.
+    required: true
+outputs:
+  enabled:
+    description: True when the first native acquisition left an admitted warm remainder.
+    value: ${{steps.select.outputs.enabled}}
+  ready:
+    description: True only after the warm receipt was physically saved and verified.
+    value: ${{steps.post.outputs.ready}}
+runs:
+  using: composite
+  steps:
+    - name: Bind the bounded remainder to the first durable receipt
+      id: select
+      shell: bash
+      env:
+        G11_PRIVATE_REPO_TOKEN: ${{inputs.encryption-secret}}
+      run: python3 -S scripts/rescue_live_warm_v1.py select --day '${{inputs.day}}'
+    - name: Acquire and save remaining native LIVE inputs
+      id: capture
+      if: steps.select.outputs.enabled == 'true'
+      shell: bash
+      env:
+        G11_PRIVATE_REPO_TOKEN: ''
+      run: python3 scripts/rescue_live_warm_v1.py run --day '${{inputs.day}}'
+    - name: Persist all warm prediction bytes before publication
+      id: pre
+      if: steps.capture.outcome == 'success'
+      uses: ./.github/actions/g11-rescue-checkpoint
+      with:
+        cache-key: g11-state-v4-published-${{inputs.day}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
+        rescue-day: ${{inputs.day}}
+        capture-stage: warm
+        stage: pre
+        encryption-secret: ${{inputs.encryption-secret}}
+    - name: Publish the verified warm candidate through the existing OIDC route
+      id: publish
+      if: steps.pre.outputs.ready == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        oidc="$(curl --fail-with-body --silent --show-error --max-time 20 \
+          -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+          -H 'Accept: application/json' \
+          "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${G11_OIDC_AUDIENCE}")"
+        token="$(printf '%s' "${oidc}" | jq -er '.value')"
+        G11_SYNC_OIDC="${token}" python3 scripts/daily_runtime_delivery_v1.py \
+          --state-root .relay-state --feed .relay-output/feed.json --origin "${G11_APP_ORIGIN}"
+    - name: Persist and read back the actual warm Site receipt
+      id: post
+      if: steps.publish.outcome == 'success'
+      uses: ./.github/actions/g11-rescue-checkpoint
+      with:
+        cache-key: g11-state-v4-published-${{inputs.day}}-${{github.run_id}}
+        rescue-day: ${{inputs.day}}
+        capture-stage: warm
+        stage: post
+        encryption-secret: ${{inputs.encryption-secret}}
+    - name: Require a complete warm receipt
+      if: steps.select.outputs.enabled == 'true' && steps.post.outputs.ready != 'true'
+      shell: bash
+      run: exit 1
