@@ -1,11 +1,14 @@
 """Synthetic failed-state evidence; no production predictions or requests.
 
-The positive parent/boundary chain uses the three externally supplied exact
-approved private modules. GPG authentication and tar timestamp restoration use
-their actual implementations. Source bytes are never embedded in this repo.
+The positive parent/boundary chain uses externally supplied exact approved
+private modules. P3 content hashes use the retained native canonical function.
+GPG authentication and tar timestamp restoration use their actual
+implementations. Source bytes are never embedded in this repo.
 """
+import ast
 from contextlib import redirect_stdout
 from datetime import datetime
+import hashlib
 import io
 import json
 import os
@@ -29,8 +32,25 @@ from test_missing_morning_parent_fixture import (
 AUTHORITY = os.environ.get('G11_AUTHORITY_TEST_MODULE', '')
 RESCUE = os.environ.get('G11_RESCUE_TEST_MODULE', '')
 OFFICIAL = os.environ.get('G11_OFFICIAL_TEST_MODULE', '')
+P3_CANONICAL_SHA256 = '4fb1aa5d24c82b54aca07265c0a66bc7f85a01b1edc6cbbb289125142f52f8e4'
 CREATED = datetime.fromisoformat(DAY + 'T09:35:00+09:00')
 NOW = datetime.fromisoformat(DAY + 'T10:00:00+09:00')
+
+
+def native_canonical_sha():
+    root = Path(os.environ.get('G11_SAVED_PROJECTION_SOURCE_ROOT') or Path(OFFICIAL).parents[2])
+    path = Path(os.environ.get('G11_P3_CANONICAL_TEST_MODULE') or
+                root / 'g11/growth_p3/v1_1/canonical_v1_1.py')
+    raw = path.read_bytes()
+    if digest(raw) != P3_CANONICAL_SHA256:
+        raise AssertionError('Exact approved P3 canonical source required')
+    functions = [node for node in ast.parse(raw, filename=str(path)).body
+                 if isinstance(node, ast.FunctionDef) and node.name == 'canonical_sha']
+    if len(functions) != 1:
+        raise AssertionError('Native canonical_sha function required')
+    namespace = {'json': json, 'hashlib': hashlib, 'Any': object}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), 'exec'), namespace)
+    return namespace['canonical_sha']
 
 
 def environment(root):
@@ -133,6 +153,7 @@ class MetadataAndIsolationTests(unittest.TestCase):
 @unittest.skipUnless(AUTHORITY and RESCUE and OFFICIAL, 'three external approved modules required')
 class ActualRetainedEvidenceTests(unittest.TestCase):
     def setUp(self):
+        self.native_sha = native_canonical_sha()
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.state = self.root / 'original'
@@ -179,7 +200,7 @@ class ActualRetainedEvidenceTests(unittest.TestCase):
             current = {'SCHEMA': 'G11_CURRENT_GROWTH_P3_RUNTIME_V1',
                 'STATUS': 'CURRENT_GROWTH_P3_MORNING_FORMAL_OUTPUT', 'RACE_ID': key, 'SNAPSHOT': 'MORNING',
                 'INPUT_PREDICTION_SNAPSHOT_SHA256': original}
-            current['CONTENT_SHA256'] = digest(canonical(current))
+            current['CONTENT_SHA256'] = self.native_sha(current)
             self.snapshot('current-growth-p3-' + key, current, '09:42:00')
             self.snapshot('abeken-v53-shadow-morning-' + key, {'STATUS': 'ABEKEN_V53_MORNING_READY',
                 'RACE_KEY': key, 'INPUT_SNAPSHOT_SHA256': official, 'RESULT': {'STATUS': 'READY',
@@ -215,6 +236,20 @@ class ActualRetainedEvidenceTests(unittest.TestCase):
         self.assertEqual({p: p.stat().st_mtime_ns for p in mtimes}, mtimes)
         self.assertFalse((self.state / 'daily-runtime' / DAY).exists())
 
+    def test_native_p3_content_hash_passes_and_lf_less_digest_is_rejected(self):
+        self.assertEqual(self.verify()['report']['verified_saved_pairs'], 2)
+        path = self.state / audit.SNAPSHOT_PREFIX / ('current-growth-p3-' + self.keys[0] + '.json')
+        saved_time = path.stat().st_mtime_ns
+        value = json.loads(path.read_bytes()); payload = value['PAYLOAD']
+        native_digest = payload.pop('CONTENT_SHA256')
+        self.assertEqual(native_digest, self.native_sha(payload))
+        lf_less_digest = digest(canonical(payload))
+        self.assertNotEqual(native_digest, lf_less_digest)
+        payload['CONTENT_SHA256'] = lf_less_digest
+        path.write_bytes(canonical(value) + b'\n'); os.utime(path, ns=(saved_time, saved_time))
+        with self.assertRaisesRegex(RuntimeError, 'P3_SAVED_INPUT_CHAIN'):
+            self.verify(signed_evidence(self.state))
+
     def test_rehashed_wrong_cache_or_boundary_cannot_be_admitted(self):
         for field, value in [('cache_id', audit.CACHE_ID + 1), ('cache_version', '0' * 64),
                              ('boundary_sha256', '0' * 64), ('source_sha', 'a' * 40)]:
@@ -242,7 +277,7 @@ class ActualRetainedEvidenceTests(unittest.TestCase):
         saved_time = path.stat().st_mtime_ns
         value = json.loads(path.read_bytes()); payload = value['PAYLOAD']
         payload['INPUT_PREDICTION_SNAPSHOT_SHA256'] = 'f' * 64
-        payload.pop('CONTENT_SHA256'); payload['CONTENT_SHA256'] = digest(canonical(payload))
+        payload.pop('CONTENT_SHA256'); payload['CONTENT_SHA256'] = self.native_sha(payload)
         path.write_bytes(canonical(value) + b'\n'); os.utime(path, ns=(saved_time, saved_time))
         with self.assertRaisesRegex(RuntimeError, 'P3_SAVED_INPUT_CHAIN'):
             self.verify(signed_evidence(self.state))
