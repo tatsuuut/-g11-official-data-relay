@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta
 import importlib
+import inspect
 import os
 from pathlib import Path
 import sys
@@ -26,6 +27,7 @@ RECEIPT_SCHEMA = "G11_SAVED_MISSING_MORNING_PROJECTION_V1"
 SYSTEM_LIBARCHIVE = Path("/usr/lib/x86_64-linux-gnu/libarchive.so.13")
 # Exact public decoder used by failed producer ea77d7ad351a9fb6571c18f0b2c379cab7701c21.
 PRODUCER_INPUT_ADAPTER_SHA256 = "6f75a75d67fd1323d12e951ec86ff1f05048e41b02cb1adb57ef4f8d219b0deb"
+ABEKEN_PROJECTION_SOURCE_SHA256 = "699918f56f79b136a1ce1224e41c3a7060f8074453cd7e6bf9a26b5c164696e5"
 _GUARD_ACTIVE = 0
 _GUARD_INSTALLED = False
 
@@ -145,6 +147,57 @@ def _saved_b_reparse(official, artifact, target_date, keys):
     return replay(artifact, target_date, keys, _memory_extractor(official))
 
 
+def _nonformal_abeken_projection(original, store, certificate):
+    """Bind the native display reader to its already verified rescue boundary.
+
+    The retained daily loader already returns a rescue certificate for isolated
+    stores, but its old verifier requires a same-day formal parent. Supply the
+    actual verified typed certificate only to this function's local import;
+    keep all snapshot, version, formal-pin and decision checks unchanged.
+    """
+    require(isinstance(original, types.FunctionType), "REVIEWED_ABEKEN_FUNCTION")
+    original_import = original.__builtins__["__import__"]
+    bound_certificate = deepcopy(certificate)
+
+    def verify_bound_certificate():
+        require(missing.is_missing_parent(bound_certificate)
+                and bound_certificate.get("operational_date_jst") == DAY
+                and bound_certificate.get("runtime_source_sha") == SOURCE
+                and bound_certificate.get("canonical_morning_promoted") is False
+                and bound_certificate.get("research_eligible") is False,
+                "ABEKEN_TYPED_BOUNDARY_REQUIRED")
+        require(certificate == bound_certificate
+                and missing.read(store.parent / "boundary.json") == bound_certificate,
+                "ABEKEN_BOUNDARY_CHANGED")
+        missing.signed(bound_certificate, "authority_sha256")
+
+    def authority_for_store(root, day):
+        require(Path(root).resolve() == store and day == DAY, "ABEKEN_BOUNDARY_STORE_DAY")
+        verify_bound_certificate()
+        return deepcopy(bound_certificate)
+
+    def scoped_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "g11.relay.daily_runtime_authority_v1":
+            require(level == 0 and tuple(fromlist) == ("authority_for_store",),
+                    "ABEKEN_BOUNDARY_IMPORT_SCOPE")
+            return types.SimpleNamespace(authority_for_store=authority_for_store)
+        return original_import(name, globals, locals, fromlist, level)
+
+    builtins_copy = dict(original.__builtins__)
+    builtins_copy["__import__"] = scoped_import
+    reader = _private_function(original, __builtins__=builtins_copy)
+
+    def project(root, stage, day, keys):
+        require(Path(root).resolve() == store.parent and stage == "MORNING" and day == DAY,
+                "ABEKEN_BOUNDARY_PROJECTION_SCOPE")
+        require(missing.sha(inspect.getsource(original).encode()) == ABEKEN_PROJECTION_SOURCE_SHA256,
+                "ABEKEN_PROJECTION_SOURCE_PIN")
+        verify_bound_certificate()
+        return reader(root, stage, day, keys)
+
+    return project
+
+
 def _render_nonformal(relay, store, certificate, publication):
     """Run unchanged renderer code with a private nonformal display facade.
 
@@ -184,6 +237,8 @@ def _render_nonformal(relay, store, certificate, publication):
     facade = types.SimpleNamespace(**vars(relay.feedlib))
     facade._wild_pack_public_projection = wild_unavailable
     facade._true_ai_public_status = true_ai_unavailable
+    facade._abeken_public_projection = _nonformal_abeken_projection(
+        relay.feedlib._abeken_public_projection, store, certificate)
     globals_copy.update(feedlib=facade, _canonical_authorities=canonical_unavailable,
                         _night_sg_race_keys=saved_b_identity)
     renderer = types.FunctionType(original.__code__, globals_copy, original.__name__,
