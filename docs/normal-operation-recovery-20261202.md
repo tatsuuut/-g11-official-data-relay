@@ -392,3 +392,57 @@ three-engine timely LOCKs or NIGHT. Deployment evidence follows separately.
   verification and complete initial/LIVE/NIGHT/checkpoint integration. The local
   prototype is not deployed. Its existing prediction lane supports P3/Abeken,
   not normal WILD4. Do not replace today's absent formal authority with it.
+
+### December 5 verified previous NIGHT and bounded nonformal rescue
+
+The read-only parent audit in [PR276](https://github.com/tatsuuut/-g11-official-data-relay/pull/276)
+was merged as a4b3ce46d5b9951aa0160eda11ecdbea9fc11a69. Actual audit
+[47451718766](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47451718766)
+passed at 09:06:59 JST. It restored only cache ID11584163501, exact key
+`g11-state-v4-published-2026-12-04-47370807237`, metadata size4089752816,
+then rechecked that identity, authenticated the complete GPG archive and
+extracted an unreset disposable state. The original retained verifier ran
+offline with read-only state and no credentials. Cleanup also passed.
+
+- Retained source: d82ac5fc8aa785fdc68465f8264948113dc52c5a.
+- Parent authority: 37e5fee280077a62a78c11f33b375d35feed95e5b70ea4f8f16efabe85bd1da0.
+- NIGHT checkpoint: 2ebd03425d86a501482a4955c4160eb042fd860d6bf468ee8d25bfaa9d9007de.
+- NIGHT canonical feed: afa4dd22dd6aa969ef5ac595be2afe718d9ce178d435dd4e3826fe1c6ce779ac.
+- Completion receipt: e21c31a7e2e823c8f093b46a4b0688a1dfaa3a942857e248358b0734ff00e1da.
+- Verified653 MORNING bound files,773 PREDEADLINE bound files,88 model files
+  and1987 required retained files. No prediction, production mutation or Site
+  write occurred. This establishes the actual parent, not today's publication.
+
+The separate proposed production integration admits an initial rescue only on
+Dec5 with explicit manual `missing_morning_parent=true`, the exact approved
+source and an actually missing current-day feed. It preserves the verified
+Dec4 NIGHT before the ordinary day reset. It never creates Dec5 canonical
+authority or MORNING LOCKs and never changes the formal08:00 cutoff.
+
+The new typed boundary keeps original source/models, real creation timestamps,
+the existing300-second deadline margin and zero formal/research eligibility.
+Only existing P3/Abeken rescue inference is in scope. Normal WILD4, true_ai and
+the three-engine morning contract are not established by this recovery.
+Saved typed LIVE/NIGHT can continue without the initial opt-in; initial parent
+preservation alone cannot start new inference without it. NIGHT remains
+result-only with the existing02:00 rollover cutoff.
+
+Initial publication requires verified full-state persistence and actual Site
+readback. A separate post-delivery full checkpoint with exact-byte readback
+retains its delivery receipt before the first existing LIVE dispatch. Ordinary
+WILD/research sidecars are excluded for the verified typed mode. Dec5 WILD
+prewarming retains the early exact-cache equality check but waits for the
+authority route; other dates keep their existing early timing.
+
+Before independent parent/model copies, capacity checks require actual copy
+bytes plus512MiB and5% headroom. They do not guarantee the later encrypted
+checkpoint's peak storage. There is no hardlink, retained-state pruning,
+unverified parent fallback, clock override or result-based prediction.
+
+Local exact-source fixture tests exercise preservation, reset, source restore,
+initial boundary/CLI, delivery, restored LIVE/NIGHT and first handoff. Input
+acquisition, prediction and Site/dispatch networks are explicit test doubles;
+real parent/source/model/LOCK verification is not mocked. The exact retained
+modules are separately checked out for required CI and are never copied into
+this public repository. Actual new-day acquisition, timely saves, publication
+and continuation remain deployment gates and are not claimed by this entry.

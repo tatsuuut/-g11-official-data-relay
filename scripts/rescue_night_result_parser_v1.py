@@ -164,6 +164,93 @@ def official_input_compatibility():
         official._night_sg_race_keys_from_saved_b=night_binding
 
 
+def run_missing_parent_cli(arguments):
+    """Use the imported rescue module only for the verified new parent mode.
+
+    Keep the retained CLI's arguments, two-failure cap, append-only failure
+    receipts and result envelope. Normal delayed recovery keeps its old entry.
+    """
+    import argparse
+    from datetime import datetime
+    import json
+    import os
+    from pathlib import Path
+    import sys
+    import missing_morning_rescue_v1 as missing
+
+    if '--state' not in arguments or '--date' not in arguments:
+        return False
+    state = Path(arguments[arguments.index('--state') + 1]).resolve()
+    day = arguments[arguments.index('--date') + 1]
+    if not missing.has_retained_parent(state, day):
+        return False
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--state', type=Path, required=True)
+    parser.add_argument('--date', required=True)
+    parser.add_argument('--source-sha', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--run-id', type=int, required=True)
+    parser.add_argument('--audit-only', action='store_true')
+    args = parser.parse_args(arguments)
+    failure_root = state / 'recovery-failures' / args.date
+    if not args.audit_only and len(list(failure_root.glob('*.json'))) >= 2:
+        raise RuntimeError('DELAYED_RECOVERY:BOUNDED_ATTEMPTS_EXHAUSTED')
+    original_argv = sys.argv
+    try:
+        # Private imports cannot interpret these wrapper flags as another CLI.
+        sys.argv = [original_argv[0]]
+        with missing.scoped_runtime(state, args.date, Path.cwd(),
+                origin=os.environ.get('G11_APP_ORIGIN', missing.SITE)) as recovery:
+            if args.audit_only:
+                from g11.relay import daily_runtime_authority_v1 as daily
+                root = state / 'rescue'
+                if not (root / 'feed.json').exists():
+                    print(json.dumps({'RECOVERY_AUDIT': 'NO_SAVED_RECOVERY', 'date': args.date}))
+                    return True
+                cert = recovery.verify_boundary(root, args.date)
+                feed = daily.json_file(root / 'feed.json')
+                recovery.require(recovery.inventory(state / 'store/snapshots')
+                    == cert['preserved_canonical_lock_files'], 'CANONICAL_LOCKS_CHANGED')
+                rows = [r for r in feed['races'] if r.get('same_day_rescue_lock')]
+                recovery.require(len(rows) == len({r['key'] for r in rows}), 'DUPLICATED_RACE')
+                recovery.require(all(max(datetime.fromisoformat(r['same_day_rescue_lock'][k])
+                    for k in ('p3_locked_at_jst', 'v4_locked_at_jst'))
+                    < datetime.fromisoformat(r['deadline_jst']) for r in rows), 'LATE_SAVED_RACE')
+                evidence = daily.json_file(root / 'generation-evidence.json')
+                print(json.dumps({'RECOVERY_AUDIT': 'PASS', 'date': args.date,
+                    'total_races': len(feed['races']), 'saved': len(rows),
+                    'normal_lock_files': len(list((state / 'store/snapshots/morning').glob('*.json'))),
+                    'missing': [{'key': r['key'], 'deadline': r['deadline_jst']} for r in feed['races']
+                                if not r.get('same_day_rescue_lock')],
+                    'first_generated': min(v['generated_at_jst'] for v in evidence['generated'].values()),
+                    'last_saved': max(v['saved_at_jst'] for v in evidence['generated'].values()),
+                    'receipts': [{k: r.get(k) for k in ('SOURCE_ID', 'CAPTURED_AT_JST', 'SHA256')}
+                                 for r in evidence['receipts']],
+                    'parent_authority_sha256': cert['parent_authority_sha256'], 'models_unchanged': True,
+                    'canonical_locks_unchanged': True, 'same_day_results_used': False,
+                    'delivery': daily.json_file(root / 'delivery.json')}, sort_keys=True))
+                return True
+            feed = recovery.run(state, args.date, args.output.resolve(), args.source_sha, args.run_id)
+    except Exception as exc:
+        if not args.audit_only:
+            failure_root.mkdir(parents=True, exist_ok=True)
+            receipt = failure_root / (str(args.run_id) + '.json')
+            try:
+                with receipt.open('x') as output:
+                    output.write(json.dumps({'at_jst': missing.clock().isoformat(),
+                        'reason': str(exc), 'source_sha': args.source_sha}) + '\n')
+            except FileExistsError:
+                pass
+        raise
+    finally:
+        sys.argv = original_argv
+    print(json.dumps({'STATUS': 'DELAYED_RECOVERY_SAVED', 'PHASE': 'SAME_DAY_RESCUE',
+        'OPERATIONAL_DATE_JST': args.date, 'NORMAL_MORNING_LOCKS': 0,
+        'DELAYED_RECOVERY_LOCKS': feed['same_day_rescue']['rescued_race_count'],
+        'STATE_CHANGED': True, 'FEED_EMITTED': True, 'RESULTS_USED': False}, sort_keys=True))
+    return True
+
+
 def run_relay():
     """Apply the same official-input decoder to normal MORNING/NIGHT reads.
 
@@ -189,6 +276,8 @@ def run_relay():
         print('G11_MORNING_RACE_ISOLATION_V1:ACTIVE', file=sys.stderr)
         with official_input_compatibility():
             if original_argv[1] == '--delayed-recovery':
+                if run_missing_parent_cli(original_argv[2:]):
+                    return
                 from repair_saved_morning_receipts_v1 import run_if_reviewed
                 if run_if_reviewed(original_argv[2:]):
                     return

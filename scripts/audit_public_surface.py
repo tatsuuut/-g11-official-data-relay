@@ -15,6 +15,11 @@ ALLOWED_FILES = {
     "scripts/test_missing_morning_parent_fixture.py",
     "scripts/missing_morning_rescue_v1.py",
     "scripts/test_missing_morning_rescue_v1.py",
+    "scripts/test_missing_morning_bootstrap_integration_v1.py",
+    "scripts/test_missing_morning_continuation_v1.py",
+    "scripts/missing_morning_handoff_v1.py",
+    "scripts/test_missing_morning_handoff_v1.py",
+    "scripts/test_missing_morning_workflow_v1.py",
     "scripts/verify_m1_night_readback_v1.py",
     "scripts/test_verify_m1_night_readback_v1.py",
     ".github/workflows/g11-morning-wake.yml",
@@ -1131,7 +1136,9 @@ def main() -> int:
         # model, LOCK, promotion and learning implementations remain frozen.
         # The exact same-day exhibition source checkout adds transport only.
         # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
-        cap = (139_103 if name == ".github/workflows/g11-free-runner.yml" else
+        # Dec5 typed rescue routing, verified persistence and LIVE handoff add
+        # transport orchestration only; prediction/model implementations stay private.
+        cap = (142_425 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")
