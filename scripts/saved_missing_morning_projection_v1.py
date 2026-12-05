@@ -24,6 +24,8 @@ SOURCE = missing.INITIAL_APPROVED_SOURCE_SHA
 FAILED_RUN = 47455755607
 RECEIPT_SCHEMA = "G11_SAVED_MISSING_MORNING_PROJECTION_V1"
 SYSTEM_LIBARCHIVE = Path("/usr/lib/x86_64-linux-gnu/libarchive.so.13")
+# Exact public decoder used by failed producer ea77d7ad351a9fb6571c18f0b2c379cab7701c21.
+PRODUCER_INPUT_ADAPTER_SHA256 = "6f75a75d67fd1323d12e951ec86ff1f05048e41b02cb1adb57ef4f8d219b0deb"
 _GUARD_ACTIVE = 0
 _GUARD_INSTALLED = False
 
@@ -108,6 +110,41 @@ def _memory_extractor(official):
     return extractor
 
 
+def _private_function(function, **bindings):
+    require(isinstance(function, types.FunctionType), "REVIEWED_SAVED_B_FUNCTION")
+    namespace = dict(function.__globals__)
+    namespace.update(bindings)
+    copy = types.FunctionType(function.__code__, namespace, function.__name__,
+                              function.__defaults__, function.__closure__)
+    copy.__kwdefaults__ = function.__kwdefaults__
+    return copy
+
+
+def _saved_b_reparse(official, artifact, target_date, keys):
+    """Reparse saved B bytes with the failed producer's approved decoder.
+
+    The producer accepted the official fixed-width adjacent 100.00 boat rate.
+    Replay that same decoder in private globals, retaining the native receipt,
+    member, quarantine and race-set checks. This one incident recorded no
+    rejected prior K results; an unexpected result-isolation key is held rather
+    than entering an unused prior-K compatibility path. No module is patched.
+    """
+    require(target_date.isoformat() == DAY, "SAVED_B_REPARSE_DAY")
+    payload = artifact.load_verified_snapshot("morning", "official-day-input")["SNAPSHOT"]["PAYLOAD"]
+    require("RESULT_QUARANTINE" not in payload, "SAVED_B_PRIOR_RESULT_ISOLATION_UNEXPECTED")
+    adapter_path = Path(__file__).with_name("morning_race_isolation_v1.py").resolve(strict=True)
+    require(missing.sha(adapter_path.read_bytes()) == PRODUCER_INPUT_ADAPTER_SHA256,
+            "PRODUCER_INPUT_ADAPTER_SHA256")
+    isolation = importlib.import_module("morning_race_isolation_v1")
+    require(Path(isolation.__file__).resolve() == adapter_path, "PRODUCER_INPUT_ADAPTER_ORIGIN")
+    parser = _private_function(official.parse_schedule_text,
+        _B_ENTRY_RE=isolation.adjacent_full_rate_pattern(official._B_ENTRY_RE))
+    binding = isolation.adapted_night_binding(official, official.parse_result_text)
+    require(binding is not official._night_sg_race_keys_from_saved_b, "SAVED_B_REPLAY_SOURCE_PIN")
+    replay = _private_function(binding, parse_schedule_text=parser)
+    return replay(artifact, target_date, keys, _memory_extractor(official))
+
+
 def _render_nonformal(relay, store, certificate, publication):
     """Run unchanged renderer code with a private nonformal display facade.
 
@@ -139,8 +176,7 @@ def _render_nonformal(relay, store, certificate, publication):
         require(Path(artifact.root).resolve() == store and target_date.isoformat() == DAY,
                 "SAVED_B_REPARSE_SCOPE")
         official = importlib.import_module("g11.canonical.official_pipeline")
-        return official._night_sg_race_keys_from_saved_b(
-            artifact, target_date, keys, _memory_extractor(official))
+        return _saved_b_reparse(official, artifact, target_date, keys)
 
     original = relay.build_feed
     require(isinstance(original, types.FunctionType), "REVIEWED_RENDERER_FUNCTION")
