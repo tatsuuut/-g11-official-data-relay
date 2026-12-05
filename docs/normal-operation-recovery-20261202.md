@@ -927,6 +927,7 @@ completed corrected cycle and an automatically started next cycle are proved;
 this closeout does not claim successful LIVE coverage of every race,
 five-minute publication performance, completed NIGHT settlement, or successful
 execution of the next morning's scheduled run.
+
 # 2026-12-05 13:03 JST: LIVE 品質不足の訂正と修復確認条件
 
 12:08 JST 時点で証明できたのは保存済み MORNING 129 組の公開、最初の
@@ -980,3 +981,246 @@ P3/V53 LIVE 2 組の公開、および次の continuation 起動までだった�
 Site 読み戻しまでの時間、T-5 到達、公式入力による保留、技術的取りこぼしを照合する。
 GitHub の新規実行準備時間と 8 枠を使い切る同時刻集中は残る制約であり、
 最初の 1 組の公開や次回起動だけで全件の継続成功を宣言しない。
+
+## 2026-12-05 13:58 JST: 修正反映と実運営の確認範囲
+
+[PR286](https://github.com/tatsuuut/-g11-official-data-relay/pull/286) を
+**13:58:35 JST** に main `6e07d67404f78f9a440b805f2667634407d42ea1` へ反映した。
+最終 head は `4f91545f34973e98629980056dde42ccfb203efa`、検証した tree は
+`1d32983a33d2ab9924f5702b4eb05411e0c8bf1b`。アップロードした全ファイルの
+Git blob と tree が、ローカルで確認したものと一致することを照合した。
+
+初回 CI `47480676453` は、追加したハイフン付き step ID を既存の条件式試験が
+Python の引き算として評価したため失敗した。そのまま反映せず、試験の ID 解決を
+修正し、公開・読み戻し・公開後保存・途中失敗時の全量保存が欠けた場合に
+continuation を拒否する検査を追加した。この訂正で本番の許可条件を緩めていない。
+
+最終 [CI47481057117](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47481057117)
+は必須 2 job とも success。完全な private source
+`d82ac5fc8aa785fdc68465f8264948113dc52c5a` を checkout した必須 lane は、
+既存 lifecycle 66 件、新規保存・warm・T-10・特徴量 48 件、保存状態検査 36 件、
+保存済み公開 15 件の **計 165 件が PASS、skip 0**。先に失敗した継続条件を含む
+73 件も hosted private integration で skip 0 の PASS だった。
+既存の別目的の条件付き suite まで skip 0 だったという意味ではない。
+
+反映時に別の validation concurrency group で走る freeze-push dry-run
+`47481401103` は、`candidate-dry-run` が呼ぶ通常の native audit に対して
+`DAILY_AUTHORITY_FILE_MISSING` で拒否された。これは正式な MORNING authority を
+要求する検査であり、当日の非正式境界を正式 authority へ昇格させて通してはいない。
+その job の runtime と公開は実行されず、稼働中の LIVE continuation は継続した。
+この補助 dry-run の failure は必須 PR CI の成功、typed LIVE 本体の結果と区別する。
+
+13:50:40 JST の公開 GET は source run `47479670679`、累積 P3/V53 LIVE 各 15 件、
+締切経過 39 レース中 24 レースが LIVE ペア未公開だった。元の MORNING 129 組の
+保護フィールド、V53 MORNING、救済境界、公開された source SHA と model 識別子は不変。
+この公開 GET だけで private model ファイルの全バイトを検査したという意味ではない。本文 SHA256 は
+`0d0cba1026ca91656390416b838a3ae7e616f223049c520acd296ce38de7268a`、
+stored wire SHA256 は `224a80da40c7c0d5d95e04fecd2edb2647c4add76f16c803966b3d2ee807a44d`。
+この時点の欠落を、修正後の成功実績に算入してはならない。
+
+### 修正版実行前に発生した取得先の拒否
+
+旧 head `db16a61` の [run47480529637](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47480529637)
+は **13:53:24 JST** に `beforeinfo-20261205-11-08` の取得で `HTTP_403` を記録し、
+native の `HOST_PAUSED` と `RETRY_AT_JST=2026-12-05T14:23:24+09:00` を保存した。
+`ACQUIRED=[]`、新規公開 0、13:55:54.526 JST の実 Site 読み戻しも累積 15/15 のまま。
+公開後全量保存の読み戻しは 13:57:38.714 JST、次 dispatch は 13:57:42.519 JST。
+その child `47481330833` は merge 前に起動したため旧 head を保持している。
+
+保存遅延と legacy filter の欠陥は、この後発の HTTP 403 とは区別して記録する。
+403 の応答だけから、拒否の内部理由や昨日の変更との因果関係を推定しない。
+拒否・待機の記録は次の実行と新しい差分復元にも引き継ぎ、待機を解除する操作や
+別経路からの重複取得は行わない。14:23:24 を過ぎれば必ず取得に成功するという
+保証もない。修正反映と CI 成功だけでは、新規直前取得・公開の回復はまだ証明しない。
+
+13:51 JST の運営制御確認では、runtime sync、PREDEADLINE critical watchdog、
+independent morning wake は active。朝の予備起動
+`Automation_65a8e18b5b1081918557e1184a352d0d` も enabled / active で、次回は
+**2026-12-06 06:22 JST**。今回の LIVE 修正でこれらの定期起動を停止していない。
+
+### 最初の修正版 LIVE 実行: 保存・公開・次回起動まで確認
+
+[run47482020972](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47482020972)
+は **14:05:33 JST** に自動起動し、head `6e07d674` の実運営 job
+`145554989164` が success になった。保存済み全量の基点は
+`g11-state-v4-published-2026-12-05-47481330833-1-checkpoint`。
+
+| 確認点 | 実ログの時刻・結果 |
+| --- | --- |
+| Native critical | 14:09:32.211 JST 開始、14:09:44.422 JST に結果出力。`CAPTURE_STAGE=critical`、`CAPTURE_BUDGET=8`。 |
+| 取得状態 | `ACQUIRED=[]`、新しい retry なし。元の `HOST_PAUSED` と **14:23:24 JST** を保持。`MORNING_IMMUTABLE=true`、`MODELS_IMMUTABLE=true`。 |
+| 公開前差分 | `g11-state-v4-rescue-delta-2026-12-05-47482020972-pre`、約 11 MB。ローカル暗号文除去後の遠隔読み戻し・完全検証 PASS **14:10:38.223 JST**。 |
+| 実公開の読み戻し | **14:10:54.728 JST**。新規 LIVE 0、累積 P3/V53 各 15 件。runtime 結果出力から **70.306 秒**。 |
+| 公開後差分 | `g11-state-v4-rescue-delta-2026-12-05-47482020972-post`、約 11 MB。同じ完全読み戻し PASS **14:11:58.975 JST**。 |
+| Warm | 未使用枠の再取得を許可せず、capture/pre/publish/post をすべて skip。待機中の再取得や warm の連続起動なし。 |
+| 次回 | **14:12:02.552 JST** に `DISPATCH_ACCEPTED`。child `47482586517` も同じ修正版 head で起動。 |
+
+14:11:23 JST の独立した公開 GET でも source run `47482020972`、MORNING 129 組、
+LIVE 15/15 を確認し、元の公開保護フィールドに変更なし。Site の受信時刻は
+**14:10:49.911 JST**。本文 SHA256 は
+`60c761868e28d056cc37612355d41184b2f3d116f7f9934262b92c4d5c0e8d00`、
+stored wire SHA256 は `d95adbe8ae47565898d9632e9ba63b5ce87e8a0b679414b0d18d586c3965017c`。
+
+公開前後の転送は全量約 4.6 GB から完全累積差分約 11 MB へ減少した。
+実公開までの 70.306 秒は旧経路の 129～168 秒より短いが、新規取得は待機中であり、
+新しい予想の T-5 達成を示す測定ではない。次 child の実差分復元と、待機解除後の
+取得・公開を別途確認する必要がある。
+
+### 次の実行で公開後差分の復元を確認
+
+[child47482586517](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47482586517)
+は前回の **post 差分** `g11-state-v4-rescue-delta-2026-12-05-47482020972-post` を
+14:12:40.751 JST に読み戻し、同じ完全な基点と組み合わせた
+`G11_NONFORMAL_COMPLETE_DELTA_RECONSTRUCTION=PASS STAGE=post` を
+**14:16:25.320 JST** に記録した。
+
+Native critical は **14:17:16.645 → 14:17:28.944 JST**。元の `HOST_PAUSED` と
+14:23:24 JST をそのまま保持し、取得と retry は 0、MORNING/models の不変性を検証した。
+公開前完全差分の読み戻しは **14:18:25.648 JST**、Site 読み戻しは
+**14:18:39.380 JST**、公開後完全差分は **14:19:45.906 JST** に PASS。
+Warm は再度実行されず、**14:19:50.058 JST** に次の `47483256271` を自動起動した。
+
+14:20:16 JST の独立した公開 GET でも source run `47482586517`、129 MORNING、
+15/15 LIVE を確認。元の MORNING 保護フィールドだけでなく、13:50 時点の全 15 組の
+P3 `predeadline` と V53 `live` も同一だった。本文 SHA256 は
+`d33f16c45804ee45cd8897bf032e8b6573d6a20b074d380eb80f0aaaf19f9cc3`、
+stored wire SHA256 は `a04f36cf64cdf4b9796805c711c5bd11f9eca322e69f5a26391936a61bee7cec`。
+この GET 時点では締切経過 47 レース中 32 レースがペア未公開であり、過去の欠落は残る。
+
+ここまでで実差分を使う次回復元・公開・自動継続を確認した。一方、この 2 回も取得待機中で、
+新規の T-5 公開を証明しない。2 回目の起動から次回 dispatch までは約 7 分 48 秒で、
+cold setup と検証の所要時間は引き続き実測する必要がある。
+
+### 14:27 JST の新規公開と、後続公開の受信側契約不一致
+
+[run47483256271](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47483256271)
+は保存済みの待機期限後に通常取得を再開し、江戸川 9R (`20261205-03-09`) の
+P3/V53 を各 1 件追加した。公開の実読み戻しは **14:27:42.767 JST**、締切は
+14:30。残り **137.233 秒**で、締切前だが T-5 は未達。累積は **16/16** となった。
+同時点の `20261205-11-09` は native が
+`OFFICIAL_WITHDRAWAL_UNSUPPORTED_FIELD_SIZE` と判定しており、予想を補造していない。
+
+同 run の後続取得は最初の 2 枠を引き継いで残り 6 枠で実行した。実際に 4 枠を使い、
+`G11_TYPED_WARM_CAPTURE=PASS FIRST_CHARGED=2 WARM_CHARGED=4 TOTAL_BUDGET=8`
+を **14:30:54.303 JST** に記録した。新規の `20261205-17-10` と
+`20261205-18-09` は native の P3/V53 保存と公開前の完全差分読み戻しまで通過したが、
+Site は **14:31:48.257 JST** に `DELAYED_LIVE:SITE_REJECTED:FEED_PRE_RACE_V2_LOCK`
+で拒否した。この 2 組を公開実績へ算入しない。
+
+これは今回の修正の統合確認不足による欠陥である。承認済みの取得処理は T-10 の
+実入力を受け付ける一方、typed adapter が現行 native LIVE を包む旧
+`G11_PRE_RACE_DUAL_LOCK_V2` の FINAL を Site が T-7 以降に限定していた。
+18-09 の実取得 **14:30:37 JST**、締切 **14:39 JST** は T-8 分 23 秒であり、
+この条件に一致しなかった。取得時刻の偽装、EARLY への付け替え、結果を用いた予想の
+作り直しは行わない。後発の取得元 HTTP 403 を、この公開拒否の原因として扱わない。
+
+Warm の失敗後は要求履歴・待機状態・保存済み予想を全量
+`g11-state-v4-published-2026-12-05-47483256271` に保全し、実遠隔読み戻し
+`G11_PUBLICATION_STATE_READBACK=PASS` を **14:34:41.929 JST** に確認した。
+**14:34:46.433 JST** に次 run `47484545129` を起動し、元の job は **failure**
+のまま終了した。失敗を success に置き換えていない。
+
+### 14:39 JST の再拒否と、16:39 JST までの取得待機
+
+[run47484545129](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47484545129)
+は直前の全量保全を選択して復元した。**14:39:40 JST** の
+`beforeinfo-20261205-08-10` が `HTTP_403` となり、native の既存再拒否制御が
+`HOST_PAUSED`、`RETRY_AT_JST=2026-12-05T16:39:40+09:00` を設定した。
+要求台帳には前回要求開始から 542 秒、直前 60 秒の要求 0、直前 10 分の要求 2、
+`Retry-After` なしが記録されている。これだけで取得元の拒否理由は断定しない。
+
+この run の新規取得・公開は 0。実公開の読み戻しは **14:41:04.591 JST** に
+16/16 を確認し、拒否された 17-10 と 18-09 は両エンジンとも
+`not_published_after_deadline` に移った。失効した 2 組を後から公開し直さない。
+公開後差分の検証は **14:42:12.780 JST**、次回自動起動は
+**14:42:16.660 JST**。待機中の warm は実行しなかった。
+
+**14:48:05 JST** の独立した公開 GET でも source run `47484545129`、
+MORNING 129 組、LIVE 16/16 を確認。初期 MORNING の保護フィールドと、13:50 時点で
+公開済みの 15 組の LIVE の変更はなかった。締切経過 54 レース中、LIVE ペア未公開は **38 レース**。
+本文 SHA256 は `3cfab668536e6db06545e79a18bf64e92d84da03cf1be47e93c601171f01ec4c`、
+stored wire SHA256 は `d8b3bf74f71a72862e06af60611c2b2d631098e59cd747f641ae37efc3c52a83`。
+この状態は復旧完了ではなく、取得元の待機と Site 契約修正が残る状態である。
+
+後続 `47485178585` は、この全量保全と `47484545129-post` の完全差分から
+**14:46:33.510 JST** に復元を検証した。Native は待機を **16:39:40 JST** のまま
+保持し、新規取得・retry・warm は実行しなかった。実公開読み戻しは
+**14:49:29.685 JST** に 16/16、公開後差分は **14:50:59.852 JST** に PASS。
+**14:51:05.205 JST** に `47485906231` を起動し、保存済みの拒否制御を保ったまま
+自動継続している。待機解除予定時刻は取得成功や T-5 公開を保証する時刻ではない。
+
+### Site 受信契約の限定修正と完全な LIVE／NIGHT 検証
+
+Site の公開中 version 558、source `e8bdc9976c500f90e49f38ef34047ce0816f660a`
+を正規の source helper で開いた。修正は `worker/g11-feed.ts` の受信検証に限定する。
+`validateDailyAuthority` 通過後、実際に受理済みの **12月5日** の missing-parent 境界、
+authority `dbc79312...`、source d82、model set、official input、親 authority／provenance、
+P3 version が一致する場合だけ、外部から同名で作れない private Symbol の文脈を発行する。
+
+対象行でも CURRENT_GROWTH_P3／PASS、非正式・研究対象外、MORNING／snapshot の結合と
+保存順序を照合する。旧 dual-lock を除いた読み取り専用 view を既存 `p3LiveLock` に渡し、
+native confidence-V2 のレース・日付・買い目の順序・点数・SHA・締切前保存を独立に検証する。
+この検証を満たす FINAL の取得下限だけを T-10 とする。元の受信データ、実時刻、予想、
+snapshot、canonical serialization は書き換えない。
+
+従来 FINAL の T-7、EARLY の T-12 以上／T-7 未満、WILD の時間条件、締切前という上限、
+MORNING／既存 LIVE の不変性は維持する。同じ固定済み証拠を NIGHT でも検証できる。
+この変更を任意の日付・ソース・モデルへ拡張していない。
+
+新規 `tests/g11-dec5-native-live-window.test.mjs` は **10/10 PASS、skip 0**。
+実公開本文 166 行／MORNING 129 組／LIVE 16 組をそのまま圧縮 fixture とし、展開後
+SHA256 `2c653722ffbc0d55fa287eb013cd90f89bb30a78d89d17b7a236d1312caeedd2` を固定した。
+追加した 17-10／18-09 は native の実 schema を使った **合成試験データ**であり、
+取得できていない失敗 warm の実 payload を再現したものとは扱わない。
+
+検証には LIVE delta の実組み立てから完全 feed 判定、authority と各不変性判定、
+canonical target SHA、T-10 ちょうど／その 1 ms 前、締切以後、native proof 欠落、
+ソース・親・モデル・日付の取り違え、通常 authority の T-7、EARLY の境界を含む。
+結果専用 NIGHT は同じ固定済み T-10 証拠を保持して完全な commit 検証まで通過した。
+既存 P3 の文章や V53 の snapshot を内部整合性が保たれるように改変したケースも、
+単体の feed 形式判定を通過した後で既存 LOCK 互換性と delta 受付が拒否することを確認した。
+
+修正前 source の worker（SHA256
+`f7d50c30d5ec65559349e5cc880e425b604e0103a7c82e4f64ff52ffd280fa50`）に同じ混合 fixture を
+渡すと `FEED_PRE_RACE_V2_LOCK`、修正後は PASS となることを独立に再現した。
+修正 worker SHA256 は `1e228f7c7547a6e4a85ba8466339ff6cdc17f3ef82881b4bd6f43eb9d3257a9f`。
+
+既存回帰 18 ファイルの実行は 161 PASS、過去日の fixture 未提供による skip 3 と
+起動失敗 1、終了コード 1。起動失敗は `G11_NIGHT_TEST_FIXTURES` 未設定による
+`undefined/before_1016.json` の ENOENT で、アサーション失敗ではない。
+欠けた過去日の 4 検証を成功扱いにしていない。今回の完全 LIVE／NIGHT 経路は新規の
+固定 fixture で別に検証した。型検査・本番ビルドと独立したコード／試験範囲のレビューも
+実施した。これらは公開先へ反映した後の新規実レース受理や T-5 達成とは別の証拠である。
+
+今後、取得窓または投影形式を変更する際は、取得・保存側だけの試験では完了としない。
+既存公開データとの混在 delta、受信側の完全検証、実 Site の読み戻し、次回復元と NIGHT
+までを照合する。失敗した公開と失効したレース、未達の T-5 は記録から消さない。
+
+### Site version 559 の反映と、反映直後の確認範囲
+
+正規の source helper で最終ソースを再 build し、追加 10 テストを再実行して
+10 PASS／skip 0 を確認した同じソースを commit／push／package した。
+source は `a106feaa06c031d3b117ba02522f2b5e6fa3a00e`、release は
+`g11-source-f26be80ca8f6eb881514fa74`。公開先、public audience、既存 D1 binding、
+環境設定 revision 1 を保持し、Site **version 559** を
+**2026-12-05 14:57:42.949 JST** に native deployment `succeeded` で反映した。
+deployment ID は `appgdep_6b13a7c9c86c81918a6b3b7e24dcbe47`、archive SHA256 は
+`f462dd75371213f34d6d8c8c0b1de9a3c3891a01bedf54d33c38adbb46e0d1d3`。
+
+**14:58:06 JST** の独立した公開 GET は source run `47485906231`、MORNING 129 組、
+P3/V53 LIVE **16/16**。初期 MORNING 全保護フィールドと、14:29 時点の既存 **16 組すべて**の
+P3／V53 LIVE が同一だった。本文 SHA256 は
+`0ad152b71a07b16e69c2569df5500b1f6dc0ccee9f22e6e394a1ef439eaee9c6`、stored wire SHA256 は
+`bbe2cb96568d207a24398d34deb57819ca91298091faf2d303e67df56c5e262e`。
+この時点で締切経過 56 レース中、LIVE ペア未公開は **40 レース**だった。
+
+公開 UI も上記の新 release を表示し、救済 129R／P3 直前 16R を確認した。
+江戸川 9R を展開し、P3 の直前 **15 点・14:26:33 保存**、V53 の直前
+**17 点・14:26:28 保存**を実際に表示できた。これは既存の保存予想であり、今回の
+version 559 で新たな直前予想が生成・公開された証拠ではない。
+
+`47485906231` の実読み戻しは **14:57:46.317 JST** だが、Site の受信時刻は
+**14:57:42.128 JST** で deployment 完了より 0.821 秒早い。そのため、この POST を
+修正版受信処理の実運営成功の証拠に算入しない。公開後差分は **14:58:58.652 JST**、
+次回 `47486541733` の自動起動は **14:59:02.808 JST** に確認された。
+この後の実 POST、待機明けの新規取得と T-10 受理、実 T-5 の達成は別に確認する必要がある。
