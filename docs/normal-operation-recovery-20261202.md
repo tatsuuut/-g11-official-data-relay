@@ -494,3 +494,56 @@ and preserves safe autonomous repair within existing authority. Existing
 constitution text is unchanged. After these changes the independent06:22 JST
 task remains active with next occurrenceDec6; the morning wake and critical
 watchdog workflows remain active. Constitution saving is not operational recovery.
+
+### December 5 corrected rescue deployment
+
+[PR278](https://github.com/tatsuuut/-g11-official-data-relay/pull/278) was reviewed
+at head `03023d415d923243bc465aebe0cb787a0ec7ed28`.
+[Required CI47455052799](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47455052799)
+passed at 09:35:52 JST, including all 56 affected lifecycle tests with no skips
+using the exact approved official initializer. The merged main commit is
+`ea77d7ad351a9fb6571c18f0b2c379cab7701c21`; its tree was reread and exactly matches
+the reviewed `64e1d738a60e22205ed778f1a0b709ba4841200b`.
+
+The one corrected fresh initial [run47455755607](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47455755607)
+uses that commit, phase `same-day-rescue`, operational date `2026-12-05`, and
+the explicit missing-parent flag. Its runtime started at 09:38:00 JST; verified
+parent restoration and retained-source selection completed before private
+runtime started at 09:41:02 JST. The actual outcome is recorded below after
+verification; deployment and startup do not establish publication.
+
+The corrected run failed at 09:48:48 JST while building its first feed:
+`delayed_morning_recovery_v1.run` called `relay.v1.build_feed`, whose ordinary
+`public_app_feed._wild_pack_public_projection` rejected
+`WILD_BET_RUNTIME_STATUS`. This is after actual input acquisition and after
+the retained code required a nonempty saved current-P3 set; exact saved P3/V53
+coverage and timing still require an authenticated inventory. The input audit
+reported 166 healthy races and two held rows (`20261205-20-02` and
+`20261205-20-09`, each `B_ENTRY_CARDINALITY` with five entries), with no rejected
+results. Those are input counts, not saved or published prediction counts.
+
+The typed boundary verified as
+`dbc79312db0862726318f1ec57416bfa242305c70a3d46ee95adccb238945c71`, with
+`morning_complete=false`, `canonical_morning_promoted=false` and
+`operation_success_proven=false`. The complete encrypted failed-run state was
+saved as `g11-state-v4-published-2026-12-05-47455755607` (cache ID 11606674199,
+4,643,405,862 bytes), restored and byte-verified at 09:52:27 JST. The cache name
+does not prove publication: OIDC delivery, Site readback and first LIVE were
+all skipped. The overall run failed at 09:52:31 JST.
+
+No third fresh initial attempt is authorized by this ledger. Any further
+recovery must first inspect that exact saved full checkpoint read-only and
+offline, keep the source, models, snapshots and original timestamps unchanged,
+and reconstruct only a separately identified nonformal display from already
+saved predictions. It must not run acquisition/inference again, invent the
+missing original generation-evidence file, fabricate WILD history, or weaken
+the ordinary WILD/formal-authority guards. Actual public delivery remains
+unverified until a separately verified saved-only path completes it.
+
+Static next-day review found no new formal-authority dependency on this
+nonformal day: normal cross-day reset removes day-specific rescue state,
+retains normal models/history, and Dec6 MORNING selects the approved normal
+source and creates its own authority within the existing morning window.
+The Dec4 missing-parent marker does not activate the Dec6 typed route.
+This establishes code-path compatibility only; it does not prove tomorrow's
+scheduling, branch/model readiness, acquisition or publication.

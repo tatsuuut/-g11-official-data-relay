@@ -1,0 +1,350 @@
+"""Saved-only projection contracts plus the exact retained renderer/WILD guard.
+
+The unit cases isolate authenticated inventory admission, which is exercised by
+test_audit_saved_missing_morning_v1. The optional native cases import the full
+pinned private runtime supplied by CI. Official readers are synthetic there;
+the renderer and failing WILD status validator are their real retained code.
+The separate read-only production audit checks the actual saved input graph.
+"""
+from copy import deepcopy
+from datetime import datetime
+import ast
+import ctypes
+import ctypes.util
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+import audit_saved_missing_morning_v1 as audit
+import saved_missing_morning_projection_v1 as saved
+
+DAY, SOURCE = saved.DAY, saved.SOURCE
+NOW = datetime.fromisoformat(DAY + "T10:00:00+09:00")
+KEYS = ["20261205-01-0" + str(i) for i in range(1, 5)]
+SOURCE_ROOT = os.environ.get("G11_SAVED_PROJECTION_SOURCE_ROOT", "")
+OFFICIAL_FILE = os.environ.get("G11_OFFICIAL_TEST_MODULE", "")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def signed(value):
+    return {**value, "CONTENT_SHA256": hashlib.sha256(canonical(value)).hexdigest()}
+
+
+def certificate():
+    return {"bootstrap_mode": saved.missing.MODE, "operational_date_jst": DAY,
+            "runtime_source_sha": SOURCE, "authority_sha256": "a" * 64,
+            "created_at_jst": DAY + "T09:41:00+09:00", "model_set_sha256": "b" * 64,
+            "abeken_v53": {"version": "TEST-V53", "logic_version": "TEST-LOGIC"},
+            "source_files": {}, "model_files": {}, "preserved_canonical_lock_files": {}}
+
+
+def fixture_feed():
+    rows, proofs = [], {}
+    for key, time in zip(KEYS, ("11:00", "10:05", "09:55", "12:00")):
+        proof = {"deadline_jst": DAY + "T" + time + ":00+09:00",
+                 "p3_snapshot_sha256": "c" * 64, "v4_snapshot_sha256": "d" * 64,
+                 "p3_locked_at_jst": DAY + "T09:47:20+09:00",
+                 "v4_locked_at_jst": DAY + "T09:47:10+09:00",
+                 "official_input_sha256": "e" * 64, "p3_prediction_sha256": "f" * 64}
+        if key != KEYS[-1]:
+            proofs[key] = proof
+        rows.append({"key": key, "date_jst": DAY, "venue": "TEST", "venue_code": "01",
+            "race": int(key[-1]), "deadline_jst": proof["deadline_jst"], "result_trifecta": None,
+            "payout": None, "predeadline": None, "result_meta": {}, "actual_purchase": {},
+            "top_boat": 1, "axis": 1, "production_points": 1, "practical_bets": ["1-2-3"],
+            "validation_bets": ["1-3-2"], "prediction": "saved prediction", "trifecta_confidence": {},
+            "p3_logic_id": "CURRENT_GROWTH_P3", "p3_snapshot_sha256": proof["p3_snapshot_sha256"],
+            "p3_production_bets": ["1-2-3"], "wild_pack": {"wild4": {"eligible": 4020}},
+            "abeken_shadow": {"morning": {"practical_bets": ["1-2-3"]}, "v53": {
+                "formal_use": False, "legacy_45_fallback": False,
+                "runtime_version": "TEST-V53", "runtime_logic_version": "TEST-LOGIC",
+                "morning": {"snapshot_sha256": proof["v4_snapshot_sha256"],
+                            "locked_at_jst": proof["v4_locked_at_jst"]}}}})
+    feed = {"schema": "G11_PUBLIC_APP_FEED_V2", "status": "PASS", "stage": "MORNING",
+            "operational_date_jst": DAY, "source": {"github_sha": SOURCE, "projection_sha256": "1" * 64},
+            "races": rows, "abeken": {"predictions_emitted": 4}, "capabilities": {
+                "wild_pack": "bad", "true_ai_status": "bad", "canonical_authorities": "bad"},
+            "wild_pack": {"eligible": 4020}, "canonical_authorities": {"wild_pack": {}}, "integrity": {}}
+    return feed, proofs
+
+
+def unit_normalize(feed):
+    feed.update(CANONICAL_MORNING_PROMOTED=False, RESEARCH_ELIGIBLE_AS_MORNING=False,
+                MORNING_HISTORY_BACKFILL=False, ACCOUNTING_CLASS="TODAY_RESCUE")
+    feed["counts"] = {"races": len(feed["races"]), "formal": 0, "research_samples": 0}
+    for row in feed["races"]:
+        row.update(formal_status="EXCLUDED", research_eligible=False, research_finance={"status": "NOT_ELIGIBLE"})
+        row.pop("abeken_shadow", None)
+
+
+class SavedProjectionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name); self.state = self.root / "state"; self.source = self.root / "source"
+        (self.state / "rescue/store/g11").mkdir(parents=True); self.source.mkdir()
+        (self.state / "immutable-test-input").write_text("synthetic test only")
+        self.feed, rows = fixture_feed(); self.cert = certificate(); self.calls = []
+        self.verified = {"certificate": self.cert, "rows": rows, "official_input_sha256": "e" * 64,
+                         "workbook_sha256": "1" * 64, "snapshot_inventory_sha256": "2" * 64}
+        self.evidence = {"schema": audit.EVIDENCE_SCHEMA, "synthetic_test_only": True}
+        self.publication = {"STATUS": "PASS", "READ_ONLY": True, "LIVE_BY_RACE": {}}
+        def forbidden(*args, **kwargs):
+            raise RuntimeError("ORDINARY_FORMAL_DISPLAY_GUARD")
+        self.feedlib = types.SimpleNamespace(_wild_pack_public_projection=forbidden,
+                                            _true_ai_public_status=forbidden)
+        namespace = {"feedlib": self.feedlib, "_canonical_authorities": forbidden,
+                     "deepcopy": deepcopy, "_payload": self.feed, "DAY": DAY}
+        exec("def build_feed(store, *, run_id, github_sha, current_p3_publication, relay_phase):\n"
+             "    true = feedlib._true_ai_public_status(store / 'g11/true-ai-status.json')\n"
+             "    feedlib._wild_pack_public_projection(store, DAY, true)\n"
+             "    _canonical_authorities(store, None)\n"
+             "    return deepcopy(_payload)\n", namespace)
+        self.relay = types.SimpleNamespace(build_feed=namespace["build_feed"], feedlib=self.feedlib,
+            _morning_projection=lambda _: {"OPERATIONAL_DATE_JST": DAY},
+            current_growth_p3=types.SimpleNamespace(load_locked_publication=self.read_publication))
+        for p in (patch.object(audit, "verified_saved", side_effect=lambda *a, **k: deepcopy(self.verified)),
+                  patch.object(saved, "_load_runtime", return_value=(self.relay, types.SimpleNamespace(
+                      normalize_nonresearch_feed=unit_normalize))),
+                  patch.object(saved.missing, "verify_boundary", return_value=self.cert)):
+            p.start(); self.addCleanup(p.stop)
+
+    def read_publication(self, *args):
+        self.calls.append("read-existing-locks")
+        return deepcopy(self.publication)
+
+    def project(self, **kwargs):
+        return saved.project_saved(self.state, self.source, self.evidence, now=kwargs.get("now", NOW))
+
+    def test_only_saved_future_pair_is_visible_original_times_and_bytes_preserved(self):
+        before = saved.missing.inventory(self.state)
+        original_callbacks = vars(self.feedlib).copy()
+        projected = self.project(); feed, receipt = projected["feed"], projected["receipt"]
+        self.assertEqual(self.calls, ["read-existing-locks"])
+        self.assertEqual(feed["same_day_rescue"]["rescued_race_count"], 1)
+        self.assertEqual(feed["same_day_rescue"]["excluded_past_deadline_race_count"], 1)
+        self.assertEqual(feed["same_day_rescue"]["unavailable_race_count"], 2)
+        row = feed["races"][0]
+        self.assertEqual(row["practical_bets"], ["1-2-3"])
+        self.assertEqual(row["same_day_rescue_lock"]["p3_locked_at_jst"], DAY + "T09:47:20+09:00")
+        self.assertEqual(row["same_day_rescue_lock"]["v4_locked_at_jst"], DAY + "T09:47:10+09:00")
+        for hidden in feed["races"][1:]:
+            self.assertEqual(hidden["practical_bets"], [])
+            self.assertIsNone(hidden["prediction"])
+            self.assertNotIn("p3_production_bets", hidden)
+            self.assertNotIn("trifecta_confidence", hidden)
+            self.assertNotIn("abeken_shadow", hidden)
+        self.assertEqual(feed["abeken"]["predictions_emitted"], 1)
+        self.assertNotIn("4020", json.dumps(feed))
+        self.assertNotIn("wild_pack", feed); self.assertNotIn("daily_runtime", feed)
+        self.assertFalse(receipt["generation_evidence_created"])
+        self.assertEqual(receipt["prediction_recalculation"], 0)
+        self.assertEqual(receipt["feed_sha256"], saved.missing.sha(canonical(feed) + b"\n"))
+        saved.missing.signed(receipt, "receipt_sha256")
+        self.assertEqual(saved.missing.inventory(self.state), before)
+        self.assertEqual(vars(self.feedlib), original_callbacks)
+        for name in ("feed.json", "generation-evidence.json", "delivery.json"):
+            self.assertFalse((self.state / "rescue" / name).exists())
+        with self.assertRaisesRegex(RuntimeError, "ORDINARY_FORMAL_DISPLAY_GUARD"):
+            self.relay.build_feed(self.state / "rescue/store", run_id=1, github_sha=SOURCE,
+                                 current_p3_publication=self.publication, relay_phase="morning")
+
+    def test_native_hash_or_v53_time_mismatch_is_not_hidden_as_unavailable(self):
+        for field, value in (("p3_snapshot_sha256", "9" * 64), ("v4_locked_at_jst", DAY + "T09:48:00+09:00")):
+            with self.subTest(field=field):
+                old = self.verified["rows"][KEYS[0]][field]
+                self.verified["rows"][KEYS[0]][field] = value
+                with self.assertRaisesRegex(RuntimeError, "NATIVE_SAVED_PREDICTION_BINDING"):
+                    self.project()
+                self.verified["rows"][KEYS[0]][field] = old
+
+    def test_preboundary_lock_later_phase_and_bad_workbook_fail(self):
+        self.verified["rows"][KEYS[0]]["p3_locked_at_jst"] = DAY + "T09:00:00+09:00"
+        with self.assertRaisesRegex(RuntimeError, "ORIGINAL_LOCK_TIMES"): self.project()
+        self.verified["rows"][KEYS[0]]["p3_locked_at_jst"] = DAY + "T09:47:20+09:00"
+        self.publication["LIVE_BY_RACE"] = {KEYS[0]: {}}
+        with self.assertRaisesRegex(RuntimeError, "READ_ONLY_PUBLICATION"): self.project()
+        self.publication["LIVE_BY_RACE"] = {}
+        self.verified["workbook_sha256"] = "0" * 64
+        with self.assertRaisesRegex(RuntimeError, "WORKBOOK_SOURCE_BINDING"): self.project()
+
+    def test_no_current_margin_and_wrong_day_or_mode_fail(self):
+        with self.assertRaisesRegex(RuntimeError, "NO_SAVED_RACE_WITH_CURRENT_PUBLICATION_MARGIN"):
+            self.project(now=datetime.fromisoformat(DAY + "T11:01:00+09:00"))
+        with self.assertRaisesRegex(RuntimeError, "ACTUAL_DAY_AND_JST_TIME"):
+            self.project(now=datetime.fromisoformat("2026-12-06T10:00:00+09:00"))
+        self.cert["bootstrap_mode"] = "ordinary"
+        with self.assertRaisesRegex(RuntimeError, "VERIFIED_TYPED_BOUNDARY_REQUIRED"): self.project()
+
+    def test_authentication_rejection_precedes_any_private_reader(self):
+        with patch.object(audit, "verified_saved", side_effect=RuntimeError("EXACT_CACHE_IDENTITY_MISMATCH")):
+            with self.assertRaisesRegex(RuntimeError, "EXACT_CACHE_IDENTITY_MISMATCH"): self.project()
+        self.assertEqual(self.calls, [])
+
+    def test_existing_feed_or_generation_evidence_cannot_be_rebuilt(self):
+        for name in ("feed.json", "generation-evidence.json", "delivery.json"):
+            path = self.state / "rescue" / name; path.write_text("immutable")
+            with self.assertRaisesRegex(RuntimeError, "ALREADY_PUBLISHED_OR_GENERATED"): self.project()
+            path.unlink()
+
+    def test_real_clock_is_refreshed_after_native_rendering(self):
+        later = datetime.fromisoformat(DAY + "T11:01:00+09:00")
+        with patch.object(saved.missing, "clock", side_effect=[NOW, later]):
+            with self.assertRaisesRegex(RuntimeError, "NO_SAVED_RACE_WITH_CURRENT_PUBLICATION_MARGIN"):
+                saved.project_saved(self.state, self.source, self.evidence)
+
+    def test_reader_write_network_and_process_attempts_are_blocked(self):
+        attempts = ((lambda *_: (self.state / "forbidden").write_text("changed"), "WRITE_PROHIBITED"),
+                    (lambda *_: socket.socket(), "NETWORK_OR_PROCESS_PROHIBITED"),
+                    (lambda *_: subprocess.run(["true"]), "NETWORK_OR_PROCESS_PROHIBITED"))
+        for call, reason in attempts:
+            with self.subTest(reason=reason), patch.object(self.relay.current_growth_p3, "load_locked_publication", call):
+                with self.assertRaisesRegex(RuntimeError, reason): self.project()
+        self.assertFalse((self.state / "forbidden").exists())
+        self.assertEqual(saved._GUARD_ACTIVE, 0)
+
+
+def lha_fixture(data, name=b"B261205.TXT"):
+    """Synthetic uncompressed level-zero LHA; no external archive command."""
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xa001 if crc & 1 else 0)
+    body = b"-lh0-" + struct.pack("<III", len(data), len(data), 0)
+    body += bytes((0x20, 0, len(name))) + name + struct.pack("<H", crc)
+    return bytes((len(body), sum(body) & 0xff)) + body + data + b"\0"
+
+
+@unittest.skipUnless(OFFICIAL_FILE, "CI supplies exact retained official module")
+class RetainedMemoryExtractorTests(unittest.TestCase):
+    def test_exact_native_in_memory_extractor_needs_no_discovery_process_or_tempfile(self):
+        # Execute unchanged retained extractor methods from hash-verified bytes.
+        from test_missing_morning_parent_fixture import OFFICIAL_SHA256
+        raw = Path(OFFICIAL_FILE).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), OFFICIAL_SHA256)
+        nodes = []
+        for node in ast.parse(raw).body:
+            if isinstance(node, ast.ImportFrom) and node.module == "__future__": nodes.append(node)
+            elif isinstance(node, ast.FunctionDef) and node.name == "_require": nodes.append(node)
+            elif isinstance(node, ast.ClassDef) and node.name in {"PipelineError", "LzhExtractor"}: nodes.append(node)
+            elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "MAX_RESPONSE_BYTES" for t in node.targets): nodes.append(node)
+        module = types.ModuleType("retained_test_extractor")
+        module.__dict__.update(ctypes=ctypes, Path=Path, re=__import__("re"))
+        exec(compile(ast.fix_missing_locations(ast.Module(nodes, [])), str(OFFICIAL_FILE), "exec"), module.__dict__)
+        data = b"Synthetic saved official schedule for in-memory extraction test."
+        with patch.object(ctypes.util, "find_library", side_effect=AssertionError("NO_DISCOVERY")), saved._read_only():
+            extractor = saved._memory_extractor(module)
+            self.assertEqual(extractor.extract_one(lha_fixture(data), "B261205.TXT"), data)
+            with self.assertRaisesRegex(Exception, "LZH_MEMBER_SET"):
+                extractor.extract_one(lha_fixture(data), "B261204.TXT")
+            with self.assertRaisesRegex(Exception, "LZH_EXPECTED_MEMBER"):
+                extractor.extract_one(lha_fixture(data), "../B261205.TXT")
+
+
+def native_guard_fixture(store):
+    """Only manifests/status needed to reach the real failing OOS guard."""
+    models = store / "g11/wild-pack-models"
+    values = {models / "acceptance-readback.json": {
+        "SCHEMA": "G11_WILD_PACK_ACCEPTANCE_READBACK_V1", "STATUS": "PASS",
+        "WILD4_CANDIDATES": 4027, "WILD4_FORMAL_ELIGIBLE": 4020, "WILD4_REJECTED": 7,
+        "WILD4_CURRENT": False, "COUNTER_RESET": False, "P3_MUTATED": False, "OLD_P3_USED": False, "ABEKEN_USED": False},
+        models / "morning/current-pack.json": {"SCHEMA": "G11_WILD_MORNING_CURRENT_PACK_V1",
+            "STATUS": "CURRENT", "MODELS": dict.fromkeys(("WILD_HEAD", "WILD_SECOND", "WILD_THIRD"), {})},
+        models / "pre_race/manifest.json": {"SCHEMA": "G11_WILD_PRE_RACE_CURRENT_PACK_V1", "STATUS": "CURRENT",
+            "ELIGIBLE_RACES": 10000, "MODELS": dict.fromkeys(("WILD_HEAD", "WILD_SECOND", "WILD_THIRD"), {}),
+            "COUNTER_RESET": False, "P3_MUTATED": False, "MORNING_MODEL_REUSED_AS_PRE_RACE_MODEL": False},
+        store / "g11/wild-pack-oos/morning/bet-status.json": signed({
+            "SCHEMA": "G11_WILD_BET_OOS_COLLECTION_STATUS_V1", "FULLY_OOS_UPSTREAM": True,
+            "PREDICTION_TIME_ODDS": True, "P3_MUTATED": False, "BET_ELIGIBLE_RACES": 0, "TARGET_RACES": 10000})}
+    for path, value in values.items():
+        path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(canonical(value))
+
+
+@unittest.skipUnless(SOURCE_ROOT, "CI supplies complete pinned d82 runtime via G11_SAVED_PROJECTION_SOURCE_ROOT")
+class RetainedNativeRendererTests(unittest.TestCase):
+    def test_real_formal_guard_remains_enforced_and_private_renderer_excludes_it(self):
+        # No producer/collector is imported by this test fixture or invoked.
+        # Actual module imports and renderer/guard bodies come from pinned d82.
+        root = Path(SOURCE_ROOT).resolve(strict=True)
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "rescue/store"; store.mkdir(parents=True)
+            native_guard_fixture(store)
+            old = list(sys.path); sys.path.insert(0, str(root))
+            try:
+                with saved._read_only():
+                    relay = importlib.import_module("g11.relay.v1")
+                    official = importlib.import_module("g11.canonical.official_pipeline")
+                    provenance = importlib.import_module("g11.canonical.official_st_provenance_v1")
+                    normalizer = importlib.import_module("g11.relay.nonresearch_feed_v1")
+            finally:
+                sys.path[:] = old
+            self.assertEqual(Path(relay.__file__).resolve(), root / "g11/relay/v1.py")
+            callbacks = (relay.feedlib._wild_pack_public_projection,
+                         relay.feedlib._true_ai_public_status, relay._canonical_authorities)
+            with self.assertRaisesRegex(Exception, "WILD_BET_RUNTIME_STATUS"):
+                callbacks[0](store, DAY, None)
+            fields = relay.feedlib.LOCK49_FIELDS
+            keys = [f"20261205-19-{race:02d}" for race in range(1, 13)]
+            text = "STARTB\n19BBGN\n検証専用競走\n第 1日 2026年 12月5日\n"
+            for race in range(1, 13):
+                text += f" {race}R 一般 H1800m 電話投票締切予定11:{race:02d}\n"
+                for boat in range(1, 7):
+                    text += f"{boat} {6000 + race * 10 + boat:04d}試験選手35東京52A1 6.00 40.00 5.00 30.00 11 40.00 21 30.00\n"
+            archive = lha_fixture(text.encode("cp932"))
+            matrix = []
+            for race, key in enumerate(keys, 1):
+                values = {"標準レースキー": key, "日付": DAY, "場": "TEST", "場コード": "19",
+                          "R": race, "締切": f"11:{race:02d}", "正式/除外": "EXCLUDED"}
+                matrix.append([values.get(name) for name in fields])
+            morning = {"OPERATIONAL_DATE_JST": DAY, "LOCK49_FIELDS": fields,
+                       "LOCK49_ROWS": matrix}
+            path = store / "snapshots/morning/workbook-projection.json"
+            path.parent.mkdir(parents=True); path.write_bytes(canonical(morning))
+            url = official.schedule_url(NOW.date())
+            receipt = {"SOURCE_ID": "schedule-b-20261205", "SCHEMA": official.RECEIPT_SCHEMA,
+                "URL": url, "FINAL_URL": url, "HOST": "www1.mbrace.or.jp",
+                "STATUS": "HTTP_200_BYTE_EXACT_READBACK", "SHA256": hashlib.sha256(archive).hexdigest()}
+            fake_store = types.SimpleNamespace(root=store, response_bytes=lambda _: archive,
+                load_verified_snapshot=lambda *a: {"SNAPSHOT": {"SOURCE_RECEIPTS": [receipt],
+                    "PAYLOAD": {"OPERATIONAL_DATE_JST": DAY, "QUARANTINED_RACES": []}}})
+            def baseline_saved_b(artifact, target, expected):
+                return official._night_sg_race_keys_from_saved_b(
+                    artifact, target, expected, saved._memory_extractor(official))
+            with patch.object(relay, "_morning_projection", return_value=morning), \
+                    patch.object(relay, "_night_sg_race_keys", baseline_saved_b), \
+                    patch.object(relay, "OfficialArtifactStore", return_value=fake_store), \
+                    patch.object(relay, "_display_research", return_value=({}, dict.fromkeys(keys, {}))), \
+                    patch.object(relay.feedlib, "_abeken_public_projection", return_value=({}, {})), \
+                    patch.object(provenance, "reconcile", return_value={}):
+                with self.assertRaisesRegex(Exception, "WILD_BET_RUNTIME_STATUS"):
+                    relay.build_feed(store, run_id=saved.FAILED_RUN, github_sha=SOURCE, relay_phase="morning")
+                before = saved.missing.inventory(store)
+                with saved._read_only():
+                    feed = saved._render_nonformal(relay, store, certificate(), None)
+                    normalizer.normalize_nonresearch_feed(feed)
+                self.assertEqual(feed["stage"], "MORNING")
+                self.assertIsNone(feed["wild_pack"])
+                self.assertNotIn("true_ai", feed)
+                self.assertEqual(feed["counts"]["formal"], 0)
+                self.assertEqual(saved.missing.inventory(store), before)
+                self.assertEqual(callbacks, (relay.feedlib._wild_pack_public_projection,
+                    relay.feedlib._true_ai_public_status, relay._canonical_authorities))
+                with self.assertRaisesRegex(Exception, "WILD_BET_RUNTIME_STATUS"):
+                    relay.build_feed(store, run_id=saved.FAILED_RUN, github_sha=SOURCE, relay_phase="morning")
+
+
+if __name__ == "__main__":
+    unittest.main()

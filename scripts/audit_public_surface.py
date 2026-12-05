@@ -9,6 +9,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    ".github/workflows/g11-saved-missing-morning-audit.yml",
+    "scripts/audit_saved_missing_morning_v1.py",
+    "scripts/test_audit_saved_missing_morning_v1.py",
+    "scripts/saved_missing_morning_projection_v1.py",
+    "scripts/test_saved_missing_morning_projection_v1.py",
     ".github/workflows/g11-missing-morning-parent-audit.yml",
     "scripts/audit_missing_morning_parent_v1.py",
     "scripts/test_audit_missing_morning_parent_v1.py",
