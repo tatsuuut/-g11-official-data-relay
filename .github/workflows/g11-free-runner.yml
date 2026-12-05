@@ -2220,10 +2220,10 @@ jobs:
         run: python3 scripts/previous_night_dispatch_v1.py
 
       - name: Propagate private runtime failure after state checkpoint
-        if: always()&&steps.runtime.outcome=='failure'&&steps.due.outputs.phase!='predeadline'
+        if: always()&&steps.runtime.outcome=='failure'&&(steps.due.outputs.phase!='predeadline'||steps.authority.outputs.missing_morning_parent=='true')
         run: exit 1
       - name: Classify optional PREDEADLINE relay failure
-        if: always()&&steps.runtime.outcome=='failure'&&steps.due.outputs.phase=='predeadline'
+        if: always()&&steps.runtime.outcome=='failure'&&steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.missing_morning_parent!='true'
         run: echo 'G11_PREDEADLINE_OPTIONAL_UNAVAILABLE=CRITICAL_CHECKPOINT_RETAINED'
       - name: Start first LIVE after verified missing MORNING rescue publication
         id: missing-morning-first-live

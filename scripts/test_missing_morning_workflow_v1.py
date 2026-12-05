@@ -228,6 +228,33 @@ class MissingMorningWorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(calls), expected_calls)
 
+    def test_typed_runtime_failure_is_reported_after_salvage_and_never_optional(self):
+        failure = "Propagate private runtime failure after state checkpoint"
+        optional = "Classify optional PREDEADLINE relay failure"
+        self.assertEqual(step("runtime")["continue-on-error"], "true")
+        for phase in ("predeadline", "night", "morning"):
+            for typed in (False, True):
+                for outcome in ("success", "failure", "skipped"):
+                    values = {**context(phase, typed=typed), "steps.runtime.outcome": outcome}
+                    with self.subTest(phase=phase, typed=typed, outcome=outcome):
+                        self.assertEqual(permitted(failure, values, previous_success=False),
+                            outcome == "failure" and (phase != "predeadline" or typed))
+                        self.assertEqual(permitted(optional, values, previous_success=False),
+                            outcome == "failure" and phase == "predeadline" and not typed)
+        failed = {**context("predeadline"), "steps.runtime.outcome": "failure",
+                  "steps.encrypt-state.outputs.ready": "true"}
+        self.assertTrue(permitted("encrypt-state", failed, previous_success=False))
+        self.assertTrue(permitted("Save only encrypted runtime state", failed, previous_success=False))
+        for salvage in ("encrypt-state", "Save only encrypted runtime state"):
+            self.assertLess(STEPS.index(step(salvage)), STEPS.index(step(failure)))
+        result, calls = self.shell(step(failure)["run"], failed)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(calls, [])
+        normal = {**context("predeadline", typed=False), "steps.runtime.outcome": "failure"}
+        result, calls = self.shell(step(optional)["run"], normal)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("CRITICAL_CHECKPOINT_RETAINED", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

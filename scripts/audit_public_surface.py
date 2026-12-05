@@ -28,6 +28,7 @@ ALLOWED_FILES = {
     "scripts/missing_morning_handoff_v1.py",
     "scripts/test_missing_morning_handoff_v1.py",
     "scripts/test_missing_morning_workflow_v1.py",
+    "scripts/test_missing_morning_entry_v1.py",
     "scripts/verify_m1_night_readback_v1.py",
     "scripts/test_verify_m1_night_readback_v1.py",
     ".github/workflows/g11-morning-wake.yml",
@@ -1146,7 +1147,7 @@ def main() -> int:
         # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
         # Dec5 typed rescue routing, verified persistence and LIVE handoff add
         # transport orchestration only; prediction/model implementations stay private.
-        cap = (150_868 if name == ".github/workflows/g11-free-runner.yml" else
+        cap = (150_982 if name == ".github/workflows/g11-free-runner.yml" else
                151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")
