@@ -28,12 +28,13 @@ import daily_runtime_delivery_v1 as delivery
 import hot_delta_transport_v1 as hot
 import missing_morning_rescue_v1 as missing
 from test_missing_morning_parent_fixture import (
-    AUTHORITY_PATH, BASE_KEY, DAY, PARENT_DAY, RESCUE_PATH, SOURCE,
-    build_parent_state, canonical, digest, put, signed,
+    AUTHORITY_PATH, BASE_KEY, DAY, OFFICIAL_PATH, PARENT_DAY, RESCUE_PATH, SOURCE,
+    build_parent_state, canonical, digest, load_store_initializer, put, signed,
 )
 
 AUTHORITY_FILE = os.environ.get("G11_AUTHORITY_TEST_MODULE", "")
 RESCUE_FILE = os.environ.get("G11_RESCUE_TEST_MODULE", "")
+OFFICIAL_FILE = os.environ.get("G11_OFFICIAL_TEST_MODULE", "")
 KEY = "20261205-01-01"
 ORIGIN = missing.SITE
 
@@ -63,8 +64,8 @@ class MissingAuthorityRemainsRejectedTests(unittest.TestCase):
             self.assertFalse((state / "daily-runtime" / DAY).exists())
 
 
-@unittest.skipUnless(AUTHORITY_FILE and RESCUE_FILE,
-                     "supply exact external authority and rescue modules for retained-source integration")
+@unittest.skipUnless(AUTHORITY_FILE and RESCUE_FILE and OFFICIAL_FILE,
+                     "supply exact external authority, rescue and store modules for retained-source integration")
 class RetainedMissingMorningContinuationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -77,7 +78,8 @@ class RetainedMissingMorningContinuationTests(unittest.TestCase):
                   patch.dict(os.environ, {"G11_MISSING_MORNING_RESCUE": "true",
                       "G11_MISSING_MORNING_APPROVED_SOURCE_SHA": SOURCE, "G11_SYNC_OIDC": "test-only"})):
             p.start(); self.addCleanup(p.stop)
-        self.fixture = build_parent_state(self.state, Path(AUTHORITY_FILE), rescue_module_path=Path(RESCUE_FILE))
+        self.fixture = build_parent_state(self.state, Path(AUTHORITY_FILE),
+            rescue_module_path=Path(RESCUE_FILE), official_module_path=Path(OFFICIAL_FILE))
         self.owner = self.fixture["owner"]
         missing.preserve_previous_night(self.state, DAY, BASE_KEY, SOURCE)
         # The restore integration tests exercise the actual decrypt/reset hook.
@@ -129,14 +131,12 @@ class RetainedMissingMorningContinuationTests(unittest.TestCase):
             modules[name] = m
         self.daily = modules["g11.relay.daily_runtime_authority_v1"]
         self.recovery = modules["g11.relay.delayed_morning_recovery_v1"]
+        initializer = load_store_initializer(self.source / OFFICIAL_PATH)
         test = self
 
         class Store:
             def __init__(self, root): self.root = Path(root)
-            @classmethod
-            def initialize(cls, root, day, _unused, at):
-                put(Path(root), "manifest.json", {"synthetic_test_only": True, "day": day, "at": at})
-                return cls(root)
+            initialize = classmethod(initializer.OfficialArtifactStore.initialize.__func__)
             def commit_snapshot(self, stage, name, value, receipts):
                 path = put(self.root, "snapshots/" + stage + "/" + name + ".json",
                            {"PAYLOAD": value, "SOURCE_RECEIPTS": receipts})

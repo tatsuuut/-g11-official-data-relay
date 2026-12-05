@@ -1006,16 +1006,19 @@ jobs:
           sparse-checkout: |
             g11/relay/daily_runtime_authority_v1.py
             g11/relay/delayed_morning_recovery_v1.py
+            g11/canonical/official_pipeline.py
 
       - name: Verify nonformal missing MORNING lifecycle with the exact retained verifier
         env:
           PYTHONPATH: scripts
           G11_AUTHORITY_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/relay/daily_runtime_authority_v1.py
           G11_RESCUE_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/relay/delayed_morning_recovery_v1.py
+          G11_OFFICIAL_TEST_MODULE: ${{github.workspace}}/.g11-missing-parent-reference/g11/canonical/official_pipeline.py
         run: |
           set -euo pipefail
           test -s "${G11_AUTHORITY_TEST_MODULE}"
           test -s "${G11_RESCUE_TEST_MODULE}"
+          test -s "${G11_OFFICIAL_TEST_MODULE}"
           python3 -m unittest -q test_missing_morning_rescue_v1 test_missing_morning_bootstrap_integration_v1 test_missing_morning_continuation_v1 test_missing_morning_handoff_v1 test_missing_morning_workflow_v1
 
       - name: Checkout pinned rescue settlement source

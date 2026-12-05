@@ -466,6 +466,12 @@ def freeze(state, day, source_sha, source_root, *, origin=SITE):
     absence = _confirm_site_absence(origin, day, owner, proof)
     now = current_day(day)
     from g11.canonical.official_pipeline import OfficialArtifactStore
+    # The retained initializer creates store itself, but requires its parent
+    # to exist already as a canonical, nonsymlink directory.
+    require(state.is_dir() and not state.is_symlink() and state.resolve(strict=True) == state
+            and not root.is_symlink() and (not root.exists() or root.is_dir()), "ISOLATED_ROOT")
+    root.mkdir(mode=0o700, exist_ok=True)
+    require(root.resolve(strict=True) == root, "ISOLATED_ROOT")
     if not (store / "manifest.json").exists():
         OfficialArtifactStore.initialize(store, day, None, now.isoformat())
     for name, expected in owner["model_files"].items():

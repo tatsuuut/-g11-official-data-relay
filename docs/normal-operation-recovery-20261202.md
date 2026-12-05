@@ -446,3 +446,51 @@ real parent/source/model/LOCK verification is not mocked. The exact retained
 modules are separately checked out for required CI and are never copied into
 this public repository. Actual new-day acquisition, timely saves, publication
 and continuation remain deployment gates and are not claimed by this entry.
+
+### December 5 first actual rescue: initializer failure, no publication
+
+[PR277](https://github.com/tatsuuut/-g11-official-data-relay/pull/277) passed
+[exact-head contract47452641206](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47452641206),
+including55 retained-source lifecycle tests with no skips, and merged as
+20bdaf8f5199d4a37d5fea8c4d7929d11896817d. Main's tree exactly matched the reviewed
+0ae3e091e93da9f76e22021a986a91e5b3acb944. This CI did not catch the initializer
+precondition below because its store initializer doubles created missing parents.
+
+The explicit initial [run47453387694](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47453387694)
+restored the exact verified Dec4 post-delivery cache, authenticated/extracted
+71,791 members, preserved the previous NIGHT and restored source d82. At
+09:21:28 JST, before boundary completion or input acquisition/prediction, the
+new helper called the retained store initializer without first recreating
+`.relay-state/rescue`. The original initializer requires an existing safe parent
+and a nonexistent store; it correctly raised `STORE_ROOT_PRECONDITION`.
+
+The subsequent `DAILY_AUTHORITY_UNKNOWN` is secondary: no rescue boundary was
+completed. No feed was published, no Site readback or first-LIVE occurred. The
+failed state was saved only as
+`g11-failure-evidence-v1-2026-12-05-47453387694-1`; it was not promoted to a normal
+restore key. Overall failure was propagated at09:22:48 JST. A step conclusion
+of success under `continue-on-error` is not runtime success; the archived stack
+and final failure are the evidence.
+
+The correction only creates/verifies the isolated rescue parent after the
+read-only admission, copy-capacity, Site-absence and actual-clock gates. The
+private initializer and its guards remain unchanged. Regression must execute
+the actual approved initializer, rather than a parent-creating test double.
+The new regression fails against the merged helper at the same initializer
+precondition and passes with this correction. The five affected local test
+modules pass all 56 tests with no skips using the exact approved authority,
+rescue and official-store modules. Public-surface and whitespace audits pass.
+Only one corrected fresh initial retry is planned after this failure. The first
+failure counter exists in the quarantined state, not the original Dec4 cache;
+restoring that original cannot be described as preserving a cross-run counter.
+Do not reset counters or infer authorization for repeated fresh-base attempts.
+
+The same constitution's Article2 supplement
+`G11_WORK_OPERATION_CONTINUITY_V1_20261205` was saved and reread on Dec5 at
+09:20:51 JST (document version19, constitution name/versionV1.7 unchanged).
+It protects uninterrupted scheduled/backup/publication/continuation operation,
+requires before/after execution-control comparison and actual-operation proof,
+and preserves safe autonomous repair within existing authority. Existing
+constitution text is unchanged. After these changes the independent06:22 JST
+task remains active with next occurrenceDec6; the morning wake and critical
+watchdog workflows remain active. Constitution saving is not operational recovery.
