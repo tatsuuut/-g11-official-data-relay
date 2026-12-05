@@ -265,15 +265,19 @@ def _clear_unavailable(row):
     row["validation_bets"] = []
 
 
-def project_saved(state, source_root, checkpoint_evidence, now=None):
+def project_saved(state, source_root, checkpoint_evidence, now=None, *, publication_margin_seconds=300):
     """Return ``{feed, receipt}``; never persist or publish either value.
 
     ``now`` is an in-process test seam, never a CLI/environment override. The
     production checker omits it and selection uses the current real JST clock.
+    The delivery-only 900-second reserve leaves time for full checkpoint save
+    and readback. The default audit reserve and original boundary stay at 300.
     Authentication/mtime evidence must be the workflow's immutable extraction
     receipt for the exact failed run, not locally invented snapshot timestamps.
     """
     require(not os.environ.get("G11_RELAY_NOW_JST"), "CLOCK_OVERRIDE_PROHIBITED")
+    require(type(publication_margin_seconds) is int and publication_margin_seconds in (300, 900),
+            "REVIEWED_PUBLICATION_MARGIN")
     moment = _time(now or missing.clock()).replace(microsecond=0)
     state, source_root = Path(state).resolve(strict=True), Path(source_root).resolve(strict=True)
     with _read_only():
@@ -343,7 +347,7 @@ def project_saved(state, source_root, checkpoint_evidence, now=None):
                 require(_time(certificate["created_at_jst"]) <= _time(proof["p3_locked_at_jst"]) < deadline
                         and _time(certificate["created_at_jst"]) <= _time(proof["v4_locked_at_jst"]) < deadline,
                         "ORIGINAL_LOCK_TIMES")
-            if proof is None or moment + timedelta(seconds=300) >= deadline:
+            if proof is None or moment + timedelta(seconds=publication_margin_seconds) >= deadline:
                 _clear_unavailable(row)
                 continue
             row["abeken_shadow"] = av
@@ -379,7 +383,7 @@ def project_saved(state, source_root, checkpoint_evidence, now=None):
             "snapshot_inventory_sha256": verified["snapshot_inventory_sha256"],
             "feed_sha256": missing.sha(missing.canonical(feed) + b"\n"),
             "original_lock_evidence_sha256": missing.sha(missing.canonical(admitted)),
-            "projected_at_jst": moment.isoformat(), "publication_safety_margin_seconds": 300,
+            "projected_at_jst": moment.isoformat(), "publication_safety_margin_seconds": publication_margin_seconds,
             "rescued_races": len(admitted), "excluded_past_deadline_races": past,
             "unavailable_races": len(rows) - len(admitted) - past,
             "generation_evidence_created": False, "prediction_recalculation": 0,
