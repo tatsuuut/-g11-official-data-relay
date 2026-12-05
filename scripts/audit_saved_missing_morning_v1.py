@@ -326,7 +326,7 @@ def verified_saved(state, source_root, checkpoint_evidence, now=None):
         require(p3.get("SCHEMA") == "G11_CURRENT_GROWTH_P3_RUNTIME_V1"
                 and p3.get("STATUS") == "CURRENT_GROWTH_P3_MORNING_FORMAL_OUTPUT"
                 and p3.get("RACE_ID") == key and p3.get("SNAPSHOT") == "MORNING"
-                and content_sha == sha(canonical(unsigned))
+                and content_sha == sha(canonical(unsigned) + b"\n")
                 and p3.get("INPUT_PREDICTION_SNAPSHOT_SHA256") == original["SNAPSHOT_SHA256"]
                 and base.get("STATUS") == "MORNING_PREDICTION_COMPLETE_NO_MARKET_ODDS"
                 and base.get("RACE_KEY") == key and base.get("INPUT_SNAPSHOT_SHA256") == official["SNAPSHOT_SHA256"]

@@ -547,3 +547,36 @@ source and creates its own authority within the existing morning window.
 The Dec4 missing-parent marker does not activate the Dec6 typed route.
 This establishes code-path compatibility only; it does not prove tomorrow's
 scheduling, branch/model readiness, acquisition or publication.
+
+### December 5 saved-checkpoint audit and content-digest correction
+
+[PR279](https://github.com/tatsuuut/-g11-official-data-relay/pull/279) merged as
+`dc6a7d86c4707cb224f12fbf41c860967c6a64e8` after exact-head
+[CI47461389919](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47461389919)
+passed all 56 affected lifecycle and 26 saved-audit/projection tests without
+skips. The native test includes imports under the same write/network/process
+denial guard used by the actual checker.
+
+Actual read-only [audit47461969457](https://github.com/tatsuuut/-g11-official-data-relay/actions/runs/47461969457)
+authenticated and extracted the exact failed full checkpoint without reset at
+10:35:28 JST. It contained 631 MORNING snapshot files; the actual encrypted
+file was 4,643,297,739 bytes with SHA256
+`fe80bcfd71c094b16e6bea03ea6eda045ff5ea220797774237fbd579408ca811`.
+The immutable extraction evidence SHA256 was
+`883f58702c461021099cb6b40ffc2968fb8fae52029393daaf4c39c98519ec76`.
+
+The checker then failed at 10:35:35 JST with `P3_SAVED_INPUT_CHAIN`, before
+emitting a verified prediction inventory or projection. Independent exact
+source review found an auditor serialization defect: the retained CURRENT P3
+producer and native reader use `canonical_sha`, which hashes compact canonical
+JSON followed by one LF. The auditor and its handwritten fixture omitted that
+LF. The correction is limited to this content digest; boundary, parent,
+receipt, input, model, source and original-time checks retain their existing
+contracts. Regression must use the actual hash-verified retained canonical
+function and reject the former LF-less digest.
+
+This failure does not establish corrupt saved predictions, and authenticated
+extraction alone does not establish eligible or published predictions. No
+production data was changed by the audit. Saved-only delivery remains blocked
+until the corrected actual audit passes; there is no new acquisition or
+initial inference retry.
