@@ -610,7 +610,7 @@ class FormalPlanTests(unittest.TestCase):
         import inspect
         import sys
         source_sha=hashlib.sha256(inspect.getsource(self.invocation._bind_predeadline_plan).encode()).hexdigest()
-        if source_sha != window.BOATCAST_FORMAL_PLAN_SHA:
+        if source_sha not in (window.BOATCAST_FORMAL_PLAN_SHA, window.EXHIBITION_ONLY_FORMAL_PLAN_SHA):
             self.skipTest('historical formal plan has no BOATCAST packet')
         task=self.bridge['PREDEADLINE_PLAN'][0]
         operative_url='https://www.boatrace.jp/owpc/pc/race/beforeinfo?hd=20261114&jcd=20&rno=6'
@@ -640,6 +640,31 @@ class FormalPlanTests(unittest.TestCase):
             receipts[0]['CAPTURED_AT_JST']=(DEADLINE-timedelta(minutes=8)).isoformat()
             with self.assertRaisesRegex(self.invocation.FormalP3InvocationError,'P07_PREDEADLINE_FRESHNESS_BINDING:BEFOREINFO'):
                 self.bind()
+
+    def test_exhibition_only_t10_plan_readback_does_not_require_market(self):
+        plan_reader = self.invocation._bind_predeadline_plan
+        if hashlib.sha256(inspect.getsource(plan_reader).encode()).hexdigest() != window.EXHIBITION_ONLY_FORMAL_PLAN_SHA:
+            self.skipTest('historical source predates exhibition-only forecasts')
+        key = '20261205-20-06'
+        deadline = datetime.fromisoformat('2026-12-05T12:10:00+09:00')
+        self.clock.now.return_value = deadline - timedelta(seconds=1)
+        tasks = [{**t, 'RACE_KEY': key, 'SOURCE_ID': t['SOURCE_ID'].replace(KEY, key),
+                  'DUE_AT_JST': (deadline - timedelta(minutes=7)).isoformat(),
+                  'MUST_FINISH_BEFORE_JST': deadline.isoformat()} for t in self.bridge['PREDEADLINE_PLAN']]
+        bridge = {'PREDEADLINE_PLAN': tasks, 'RAW_DAY': {'rows': [[key, '12:10']] * 6}}
+        before = {'SNAPSHOT': {'NAME': tasks[0]['SOURCE_ID'],
+                  'SOURCE_RECEIPTS': [{'SOURCE_ID': tasks[0]['SOURCE_ID'], 'URL': tasks[0]['URL']}]}}
+        context = {'BEFOREINFO_CAPTURED_AT_JST': (deadline - timedelta(minutes=10)).isoformat(),
+                   'ODDS_CAPTURED_AT_JST': None}
+        with window.verified_odds_window(self.official) as admitted:
+            self.assertTrue(admitted)
+            def bind():
+                return self.invocation._bind_predeadline_plan(bridge, context, before, None, key)
+            self.assertEqual([tasks[0]], bind()['TASKS'])
+            for at in (deadline - timedelta(minutes=10, seconds=1), deadline):
+                with self.subTest(at=at), patch.dict(context, BEFOREINFO_CAPTURED_AT_JST=at.isoformat()):
+                    with self.assertRaisesRegex(self.invocation.FormalP3InvocationError, 'P07_PREDEADLINE_FRESHNESS_BINDING'):
+                        bind()
 
     def test_each_real_source_accepts_t10_t7_and_last_second_only(self):
         with window.verified_odds_window(self.official):
@@ -677,7 +702,8 @@ class FormalPlanTests(unittest.TestCase):
         market=self.official.CanonicalRunner._validated_odds_only_market
         formal=self.invocation._bind_predeadline_plan
         with patch.multiple(window, FORMAL_PLAN_SHA='0'*64, STADIUM_FORMAL_PLAN_SHA='0'*64,
-                ALTERNATE_FORMAL_PLAN_SHA='0'*64, BOATCAST_FORMAL_PLAN_SHA='0'*64):
+                ALTERNATE_FORMAL_PLAN_SHA='0'*64, BOATCAST_FORMAL_PLAN_SHA='0'*64,
+                EXHIBITION_ONLY_FORMAL_PLAN_SHA='0'*64):
             with window.verified_odds_window(self.official) as admitted:
                 self.assertFalse(admitted)
                 self.assertIs(market,self.official.CanonicalRunner._validated_odds_only_market)
@@ -915,3 +941,4 @@ class VerifiedStadiumHandoffTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+

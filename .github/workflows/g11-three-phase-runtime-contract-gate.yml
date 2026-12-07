@@ -991,6 +991,7 @@ jobs:
           python3 -m unittest discover -s scripts -p test_predeadline_watchdog_v1.py -q
           python3 -m unittest discover -s scripts -p test_daily_runtime_delivery_v1.py -q
           python3 -m unittest discover -s scripts -p test_critical_saved_publication_v1.py -q
+          python3 -m unittest discover -s scripts -p test_live_position_delivery_v1.py -q
           python3 -m unittest discover -s scripts -p test_saved_rescue_publication_v1.py -v
 
       - name: Checkout pinned rescue settlement source
@@ -1263,9 +1264,3 @@ jobs:
       - name: Verify retained history and all three current research cohorts
         working-directory: .g11-thirty-budget/g11/canonical
         run: python3 -m unittest -v test_deme_discovery_checkpoint test_deme_discovery_thirty test_deme_discovery_sunburst test_deme_discovery_nikoshi test_deme_discovery_thirty_budget test_deme_discovery_yotsuba test_deme_discovery_standard_preview test_deme_discovery_v5 test_deme_discovery_adoptions
-
-
-
-
-
-

@@ -169,12 +169,35 @@ def align_empty_capture(state, day, *, clock=None, sleeper=None):
         delay -= interval
 
 
+def saved_position_keys(relay, store, day, formal):
+    """Admit a sealed CURRENT position without depending on its WILD4 market."""
+    packets = store / 'g11/wild-pack-oos/pre_race' / day
+    if day < '2026-12-05' or not any(packets.glob('collection-packet-*.json')):
+        return set()
+    _, races = relay.feedlib._wild_pack_public_projection(store, day, None)
+    positions = set()
+    for key in formal.keys() & races.keys():
+        rank = races[key].get('pre_race')
+        if not isinstance(rank, dict) or rank.get('status') != 'CURRENT':
+            continue
+        order = [rank.get(field) for field in ('head', 'second', 'third')]
+        require(all(type(boat) is int and 1 <= boat <= 6 for boat in order)
+                and len(set(order)) == 3, 'EARLY_PUBLICATION_WILD_POSITION')
+        captured = datetime.fromisoformat(rank['data_cutoff'])
+        issued = datetime.fromisoformat(rank['prediction_at'])
+        require(captured.utcoffset() == issued.utcoffset() == timedelta(hours=9)
+                and captured.date().isoformat() == day and captured <= issued < formal[key],
+                'EARLY_PUBLICATION_WILD_POSITION_TIME')
+        positions.add(key)
+    return positions
+
+
 def independent_live_projector(relay, store, day, morning, publication):
     """Use verified independent LIVE locks to select the read-only feed stage.
 
     The reviewed projector previously waited for a legacy P3 snapshot even
-    when V53 already had a valid saved LIVE. Read the existing native V53/P3
-    projections first; only their verified formal locks can open this stage.
+    when V53 already had a valid saved LIVE. Read the native LIVE projections
+    and the independent sealed WILD position against the formal MORNING scope.
     No forecast, source file, saved plan or snapshot is written by this adapter.
     Unknown projector versions retain their original stage policy.
     """
@@ -254,7 +277,8 @@ def independent_live_projector(relay, store, day, morning, publication):
                     and type(v53.get('live')) is dict):
                 verified_time(v53['live'], key, v53=True)
                 v53_live.add(key)
-    if not (p3_live or v53_live):
+    positions = saved_position_keys(relay, store, day, formal) if not (p3_live or v53_live) else set()
+    if not (p3_live or v53_live or positions):
         return original
     from morning_race_isolation_v1 import replace_pinned
     adapted = replace_pinned(original, SAVED_PROJECTOR_SHA, [(
@@ -264,7 +288,7 @@ def independent_live_projector(relay, store, day, morning, publication):
     )], {'_verified_independent_live': True})
     require(adapted is not original, 'EARLY_PUBLICATION_LIVE_PROJECTOR_BINDING')
     print('G11_EARLY_PUBLICATION_STAGE_EVIDENCE=' + json.dumps({
-        'p3_live': len(p3_live), 'v53_live': len(v53_live),
+        'p3_live': len(p3_live), 'v53_live': len(v53_live), 'wild_position_stage': len(positions),
         'source': 'VERIFIED_SAVED_NATIVE_READBACK',
     }, sort_keys=True), flush=True)
     return adapted
@@ -387,7 +411,8 @@ def project_saved(state, day, run_id, source, output, *, authority_module=None,
     if (day >= '2026-11-08' and feed.get('operational_date_jst') == day
             and feed.get('status') == 'PASS' and feed.get('stage') == 'MORNING'
             and not critical.get('LAST_TIMELY_P3_LIVE_COUNT', 0)
-            and not critical.get('LAST_TIMELY_V53_COUNT', 0)):
+            and not critical.get('LAST_TIMELY_V53_COUNT', 0)
+            and not critical.get('LAST_TIMELY_WILD_POSITION_COUNT', 0)):
         # Before the first LIVE lock, the accepted MORNING feed is already the
         # correct display. Do not create an empty LIVE publication or an error.
         for phase in ('MORNING', 'PREDEADLINE'):
@@ -508,8 +533,10 @@ def publish_saved_locks(root, args, output):
     from daily_runtime_delivery_v1 import deliver, ORIGIN
     require(os.environ['G11_APP_ORIGIN'] == ORIGIN, 'EARLY_PUBLICATION_ORIGIN')
     warm = os.environ.get('G11_WARM_PUBLICATION') == 'true'
+    position = os.environ.get('G11_POSITION_PUBLICATION') == 'true'
+    offset = 2 if position else int(warm)
     receipt = deliver(root / '.relay-state', output, ORIGIN, include_optional_inputs=False,
-                      **({'critical_sequence_offset': 1} if warm else {}))
+                      critical_sequence_offset=offset)
     feed = json.loads(output.read_bytes())
     critical = json.loads((root / '.relay-state/relay-state.json').read_bytes())['CRITICAL']
     report_publication_timing(publication_timing(feed, critical, datetime.now(JST)))
@@ -539,7 +566,8 @@ def publication_timing(feed, critical, verified_at):
             and verified_at.date().isoformat() == feed['operational_date_jst'],
             'PUBLICATION_TIMING_DAY')
     keys = set(critical.get('V53_LOCKED_BEFORE_DEADLINE', [])) | set(
-        critical.get('PREDICTION_LOCKED_BEFORE_DEADLINE', []))
+        critical.get('PREDICTION_LOCKED_BEFORE_DEADLINE', [])) | set(
+        critical.get('WILD_PRE_RACE_LOCKED_BEFORE_DEADLINE', []))
     rows = []
     for row in feed['races']:
         if row['key'] not in keys:
@@ -610,3 +638,4 @@ if __name__ == '__main__':
         print('G11_EARLY_PUBLICATION=HELD REASON=' +
               (code if code.isupper() and len(code) < 160 else type(exc).__name__), file=sys.stderr)
         raise SystemExit(1) from None
+

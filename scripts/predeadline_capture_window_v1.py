@@ -17,6 +17,7 @@ FORMAL_PLAN_SHA = '8c9d2dc0ffd441dc530bbe7832511f47f274e36778b5be1361e9d87a2eac5
 STADIUM_FORMAL_PLAN_SHA = '4fae2103ef5b229ffaec22c32629822281d373f120a1d8d75c9cad8d9863fdac'
 ALTERNATE_FORMAL_PLAN_SHA = '0a9f9f9b650292893a2499ee47b8d7eac9557f0ae9b00c93e775ed69940a8b73'
 BOATCAST_FORMAL_PLAN_SHA = '80dff1a35f8a83275d388d36632c1d38ed7dd8106a0170bad40100113bc209bd'
+EXHIBITION_ONLY_FORMAL_PLAN_SHA = '360b427146d99d424476fab964330c9a0a6d16266004c9685f10d449cc2588cb'
 AVAILABILITY_WINDOW_SHA = '4d36e7826f48db78fd4dd2b47aa445d3bae24f4b87bff4a02a15538e8cccba4d'
 
 
@@ -56,7 +57,7 @@ def verified_odds_window(official):
     plan_sha = hashlib.sha256(inspect.getsource(original_plan).encode()).hexdigest()
     if (hashlib.sha256(inspect.getsource(original).encode()).hexdigest() != ODDS_WINDOW_SHA
             or plan_sha not in (FORMAL_PLAN_SHA, STADIUM_FORMAL_PLAN_SHA,
-                                ALTERNATE_FORMAL_PLAN_SHA, BOATCAST_FORMAL_PLAN_SHA)
+                                ALTERNATE_FORMAL_PLAN_SHA, BOATCAST_FORMAL_PLAN_SHA, EXHIBITION_ONLY_FORMAL_PLAN_SHA)
             or (availability is not None and (original_availability is None
                 or hashlib.sha256(inspect.getsource(original_availability).encode()).hexdigest()
                     != AVAILABILITY_WINDOW_SHA))):
@@ -72,7 +73,7 @@ def verified_odds_window(official):
     def compile_plan(function):
         source_sha = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
         if source_sha not in (FORMAL_PLAN_SHA, STADIUM_FORMAL_PLAN_SHA,
-                              ALTERNATE_FORMAL_PLAN_SHA, BOATCAST_FORMAL_PLAN_SHA):
+                              ALTERNATE_FORMAL_PLAN_SHA, BOATCAST_FORMAL_PLAN_SHA, EXHIBITION_ONLY_FORMAL_PLAN_SHA):
             raise ValueError('EARLY_CAPTURE_FORMAL_PLAN_SOURCE_CHANGED')
         return replace_pinned(function, source_sha, [(
             'and due <= captured < deadline,',
@@ -105,3 +106,4 @@ def verified_odds_window(official):
         if original_availability is not None:
             availability._payload = original_availability
         del runner._g11_ten_minute_odds_window
+

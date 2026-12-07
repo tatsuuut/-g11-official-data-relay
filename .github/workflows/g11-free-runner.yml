@@ -513,6 +513,24 @@ jobs:
           CRITICAL_CHECKPOINT_VERIFIED: ${{steps.warm-save.outputs.ready}}
         run: flock .relay-output/critical-prepared.lock python3 -S scripts/warm_publication_orchestrator_v1.py publish
 
+      - name: Identify verified open exhibitions still awaiting a position
+        id: wild-position-due
+        if: steps.critical-publish.outcome=='success' && steps.research-isolation.outputs.active=='true' && steps.due.outputs.phase=='predeadline' && steps.due.outputs.operational_date>='2026-12-05'
+        continue-on-error: true
+        run: python3 -S scripts/live_position_delivery_v1.py select --day '${{steps.due.outputs.operational_date}}'
+      - name: Prepare the pinned position inference runtime after urgent publication
+        id: wild-position-runtime
+        if: steps.wild-position-due.outputs.due=='true'
+        continue-on-error: true
+        uses: ./.github/actions/g11-public-python
+        with:
+          profile: runtime
+      - name: Save timely exhibition-only positions independently of formal market tickets
+        id: wild-position
+        if: steps.wild-position-due.outputs.due=='true' && steps.wild-position-runtime.outcome=='success'
+        continue-on-error: true
+        run: python3 scripts/live_position_delivery_v1.py score --day '${{steps.due.outputs.operational_date}}'
+
       - name: Checkout hash-locked research runtime
         if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.rescue_bootstrap=='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen!='true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -1027,7 +1045,7 @@ jobs:
             eligible=false
             echo 'G11_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
           fi
-          python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'}}'
+          python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'&&steps.wild-position.outcome=='skipped'}}'
           echo "ready=${eligible}" >> "${GITHUB_OUTPUT}"
           if [ "${eligible}" != true ]; then echo 'quarantined=true' >> "${GITHUB_OUTPUT}"; fi
       - name: Preserve unverified encrypted state outside runtime restore lanes
@@ -1118,8 +1136,9 @@ jobs:
           warm-day: ${{steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'&&steps.due.outputs.operational_date||''}}
       - name: Retry saved publication after an early delivery failure
         id: critical-retry
-        if: steps.fast-lane.outputs.enabled=='true'&&(steps.critical-publish.outcome=='failure'||(steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'))&&steps.publication-state-verified.outputs.ready=='true'
+        if: steps.fast-lane.outputs.enabled=='true'&&(steps.wild-position.outputs.changed=='true'||steps.critical-publish.outcome=='failure'||(steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'))&&steps.publication-state-verified.outputs.ready=='true'
         env:
+          G11_POSITION_PUBLICATION: ${{steps.wild-position.outputs.changed=='true'}}
           CRITICAL_CHECKPOINT_VERIFIED: ${{steps.publication-state-verified.outputs.ready}}
           G11_WARM_PUBLICATION: ${{steps.warm.outcome=='success'}}
         run: flock .relay-output/critical-prepared.lock python3 -S scripts/critical_saved_publication_v1.py --use-prepared --day '${{steps.due.outputs.operational_date}}'

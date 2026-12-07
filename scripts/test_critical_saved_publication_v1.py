@@ -943,6 +943,80 @@ class PublishedGoripanTests(unittest.TestCase):
             self.assertEqual([self.row], handoff.without_published_goripan([self.row], DAY))
 
 
+class ExhibitionFirstDeliveryTests(unittest.TestCase):
+    day = '2026-12-05'
+    key = '20261205-23-02'
+    deadline = '2026-12-05T09:10:00+09:00'
+
+    def test_independent_position_requires_same_day_timely_native_readback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = Path(temporary)
+            packets = store / 'g11/wild-pack-oos/pre_race' / self.day
+            packets.mkdir(parents=True)
+            rank = {'status': 'CURRENT', 'head': 1, 'second': 2, 'third': 3,
+                    'data_cutoff': self.day + 'T09:00:00+09:00',
+                    'prediction_at': self.day + 'T09:02:00+09:00'}
+            reader = Mock(return_value=(None, {self.key: {'pre_race': rank}}))
+            relay = SimpleNamespace(feedlib=SimpleNamespace(_wild_pack_public_projection=reader))
+            formal = {self.key: datetime.fromisoformat(self.deadline)}
+            self.assertEqual(set(), early.saved_position_keys(relay, store, self.day, formal))
+            reader.assert_not_called()
+            (packets / ('collection-packet-' + self.key + '.json')).touch()
+            self.assertEqual({self.key}, early.saved_position_keys(relay, store, self.day, formal))
+            reader.assert_called_once_with(store, self.day, None)
+            self.assertEqual(set(), early.saved_position_keys(relay, store, self.day, {}))
+            with patch.dict(rank, status='COLLECT_ONLY'):
+                self.assertEqual(set(), early.saved_position_keys(relay, store, self.day, formal))
+            for overrides in ({'second': 1}, {'prediction_at': self.deadline},
+                              {'data_cutoff': '2026-12-04T09:00:00+09:00'}):
+                with self.subTest(overrides=overrides), patch.dict(rank, overrides):
+                    with self.assertRaisesRegex(RuntimeError, 'WILD_POSITION'):
+                        early.saved_position_keys(relay, store, self.day, formal)
+            reader.side_effect = RuntimeError('WILD_PRE_RACE_PACKET_INTEGRITY')
+            with self.assertRaisesRegex(RuntimeError, 'PACKET_INTEGRITY'):
+                early.saved_position_keys(relay, store, self.day, formal)
+
+    def test_forecast_and_later_market_keep_distinct_authorities(self):
+        prior = {'key': self.key, 'p3_snapshot_sha256': 'a' * 64, 'deadline_jst': self.deadline,
+                 'wild_pack': {'status': 'MORNING_CURRENT', 'pre_race': None}}
+        accepted = {'operational_date_jst': self.day, 'races': [prior]}
+        evidence = {'race_key': self.key, 'morning_snapshot_sha256': 'a' * 64,
+                    'beforeinfo_snapshot_sha256': 'b' * 64}
+        position = {'status': 'CURRENT', 'head': 1, 'second': 3, 'third': 2}
+        live = {'snapshot_sha256': 'c' * 64, 'captured_at_jst': self.day + 'T09:01:00+09:00',
+                'market_status': 'PENDING_MARKET', 'market_evidence': evidence,
+                'best_ev': None, 'practical_bets': ['1-2-3']}
+        result_market = {'status': 'READY', 'race_key': self.key}
+        wild = {'status': 'PRE_RACE_CURRENT', 'pre_race': position}
+        row = {**prior, 'wild_pack': wild, 'predeadline': live,
+               'p3_result_market': result_market}
+        feed = {'operational_date_jst': self.day, 'stage': 'PREDEADLINE',
+                'source': {'run_id': 123}, 'generated_at_jst': live['captured_at_jst'],
+                'races': [row]}
+        delta = hot.create_delta(feed, accepted, 'd' * 64, sequence_offset=2)
+        self.assertEqual(123002, delta['PATCH_SEQUENCE'])
+        self.assertEqual([{'RACE_KEY': self.key, 'EXPECTED_RACE_VERSION': 'a' * 64,
+                           'CHANGED_FIELDS': {'predeadline': live, 'wild_pack': wild}}],
+                         delta['RACES'])
+        self.assertNotIn('status', hot.project('wild_pack', wild, '2026-12-04'))
+        for incomplete in ({**wild, 'pre_race': None}, {**wild, 'pre_race': {'status': 'WAITING'}},
+                           {**wild, 'status': 'MORNING_CURRENT'}):
+            self.assertNotIn('status', hot.project('wild_pack', incomplete, self.day))
+        already_locked = {**row}
+        del already_locked['p3_result_market']
+        night = {**feed, 'stage': 'NIGHT', 'counts': {'results': 1, 'races': 1, 'pending': 0}}
+        delta = hot.create_delta(night, {**accepted, 'races': [already_locked]}, 'e' * 64)
+        self.assertEqual([{'RACE_KEY': self.key, 'EXPECTED_RACE_VERSION': live['snapshot_sha256'],
+                           'CHANGED_FIELDS': {'p3_result_market': result_market}}], delta['RACES'])
+        for outside in (night, {**feed, 'operational_date_jst': '2026-12-04'}):
+            with self.assertRaisesRegex(RuntimeError, 'SEQUENCE_SCOPE'):
+                hot.create_delta(outside, accepted, 'd' * 64, sequence_offset=2)
+        measured = early.publication_timing(feed, {'WILD_PRE_RACE_LOCKED_BEFORE_DEADLINE': [self.key]},
+                                            datetime.fromisoformat(self.day + 'T09:04:00+09:00'))
+        self.assertEqual([self.key], [record['race'] for record in measured['races']])
+        self.assertTrue(measured['races'][0]['five_minute_target_met'])
+
+
 class NativeIndependentLiveStageTests(unittest.TestCase):
     """Actual frozen projector and V53/store readers, synthetic saved inputs.
 
@@ -1269,6 +1343,7 @@ class NativeIndependentLiveStageTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
 
 

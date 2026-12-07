@@ -52,7 +52,7 @@ NIGHT_FIELDS = PRE_FIELDS + (
     "result_trifecta", "payout", "practical_hit", "validation_hit",
     "miss_classification", "research_decision", "result_meta",
     "research_finance", "actual_purchase", "three_engine_score",
-    "three_engine_classification", "abeken_score_breakdown",
+    "three_engine_classification", "abeken_score_breakdown", "p3_result_market",
 )
 NIGHT_TOP = (
     "research", "research_db", "three_engine_comparison", "final_accounting",
@@ -68,7 +68,7 @@ PRE_KEYS = {
     "scoring_policy", "purchase_executed", "production_mean_ev",
     "value_alert", "value_alert_type", "trifecta_confidence",
     "special_case_id", "special_strength", "strong_mark", "pre_race_impact",
-    "p3_live_conditions",
+    "p3_live_conditions", "market_status", "market_evidence",
 }
 AVAILABILITY_KEYS = {
     "schema", "status", "reason", "withdrawn_boats", "active_boats",
@@ -188,7 +188,7 @@ def mashiro_hot(value: dict) -> dict:
     }
 
 
-def project(field: str, value: object) -> object:
+def project(field: str, value: object, day: str = "") -> object:
     if field == "predeadline" and isinstance(value, dict):
         return {k: v for k, v in value.items() if k in PRE_KEYS}
     if field == "predeadline_availability" and isinstance(value, dict):
@@ -212,9 +212,14 @@ def project(field: str, value: object) -> object:
             out["live"] = value["live"]
         return out
     if field == "wild_pack" and isinstance(value, dict):
-        return {k: value[k] for k in (
+        view = {k: value[k] for k in (
             "pre_race", "pre_race_stage", "pre_race_history", "changed",
         ) if k in value}
+        rank = view.get("pre_race")
+        if (day >= "2026-12-05" and value.get("status") == "PRE_RACE_CURRENT"
+                and isinstance(rank, dict) and rank.get("status") == "CURRENT"):
+            view["status"] = "PRE_RACE_CURRENT"
+        return view
     return value
 
 
@@ -428,7 +433,9 @@ def night_no_body_base_version(prior: dict, row: dict, day: str,
 
 def create_delta(incoming: dict, accepted: dict, base_sha: str, research_projection: dict | None = None,
                  *, sequence_offset: int = 1) -> dict:
-    if sequence_offset not in (0, 1) or (sequence_offset == 0 and incoming['stage'] != 'PREDEADLINE'):
+    if (type(sequence_offset) is not int or sequence_offset not in (0, 1, 2)
+            or (sequence_offset != 1 and incoming['stage'] != 'PREDEADLINE')
+            or (sequence_offset == 2 and incoming['operational_date_jst'] < '2026-12-05')):
         raise RuntimeError('HOT_DELTA_SEQUENCE_SCOPE')
     day = incoming["operational_date_jst"]
     if day != accepted["operational_date_jst"] or incoming["stage"] not in ("PREDEADLINE", "NIGHT"):
@@ -459,7 +466,7 @@ def create_delta(incoming: dict, accepted: dict, base_sha: str, research_project
             ):
                 continue
             output_field = "mashiro_hot" if field == "p3_verification" and "p3_verification" not in prior else field
-            current = mashiro_hot(row[field]) if output_field == "mashiro_hot" else project(field, row[field])
+            current = mashiro_hot(row[field]) if output_field == "mashiro_hot" else project(field, row[field], day)
             previous = prior.get(output_field)
             delta = diff(previous, current)
             if previous != current and delta != {}:
@@ -815,3 +822,4 @@ if __name__ == "__main__":
     except Exception as error:
         print("G11_HOT_DELTA_FAIL=" + str(error), file=sys.stderr)
         raise SystemExit(1)
+
