@@ -1,0 +1,175 @@
+# Synthetic recovery test only. No checkout, cache, artifacts, Google credentials or release publication.
+name: G11 isolated synthetic recovery probe
+on:
+  push:
+    branches: ['g11-v40-drive-probe-20261213']
+    paths: ['ops/v40-drive-once.txt']
+permissions: {}
+concurrency:
+  group: g11-single-synthetic-drive-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.repository_id == '1367703708' && github.actor_id == '320783670' &&
+      github.ref == 'refs/heads/g11-v40-drive-probe-20261213' &&
+      github.actor == 'tatsuuut' && github.triggering_actor == github.actor &&
+      github.event.repository.full_name == 'tatsuuut/-g11-official-data-relay' &&
+      github.event.repository.private == false && github.event.head_commit.id == github.sha &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.forced == false && github.run_attempt == '1' &&
+      github.event.head_commit.message == 'G11 approved synthetic probe once'
+    environment:
+      name: g11-v40-drive-probe
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Single synthetic test, independent verification still required
+        env:
+          PROBE_PAT: ${{ secrets.G11_PROBE_RECOVERY_PAT }}
+          TARGET_HASH: ${{ vars.G11_PROBE_ID_SHA256 }}
+          ISSUED: ${{ vars.G11_PROBE_START }}
+          PARENT: ${{ vars.G11_PROBE_BEFORE }}
+          APPROVED: ${{ vars.G11_PROBE_SHA }}
+          BEFORE: ${{ github.event.before }}
+          RUNNER_DIAGNOSTIC: ${{ runner.debug }}
+        shell: bash
+        run: |
+          set +x
+          python3 -I -B - <<'PY'
+          import hashlib, http.client, json, os, re, time
+
+          N, CUT = 8388625, 2097152
+          HASH = '59217130f6828e34bbc7933dba151130a833bdfc784a989617557fe2bc6be05a'
+          OWNER = 320783670
+          NAME_HASH = 'f0149e78e3c4889688c26c2659689d3c7c2c291ca5236d7d105331af33ed6c72'
+          PARTS = (('segment-01.bin', '01d2ffa0fa7e570e2602ef33717f0813ed234e8257591a19e0eb9f24f44433f6'),
+                   ('segment-02.bin', '973a9eb45a57b4ebb804f0206e5ec9defa6a8e54fd6a5ae2e4bb5f9e3b5ee1cc'))
+
+          def require(ok):
+              if not ok:
+                  raise ValueError()
+
+          def probe(env, connect, now):
+              pat = env.pop('PROBE_PAT')
+              require(re.fullmatch(r'github_pat_[a-zA-Z0-9_]{32,220}', pat))
+              require(env['GITHUB_ACTOR'] == env['GITHUB_TRIGGERING_ACTOR'] == 'tatsuuut'
+                      and env['GITHUB_REPOSITORY'] == 'tatsuuut/-g11-official-data-relay'
+                      and env['GITHUB_WORKFLOW_REF'] == env['GITHUB_REPOSITORY']
+                      + '/.github/workflows/g11-drive-probe.yml@' + env['GITHUB_REF'])
+              require(env['GITHUB_REPOSITORY_ID'] == '1367703708'
+                      and env['GITHUB_ACTOR_ID'] == '320783670'
+                      and env['GITHUB_REF'] == 'refs/heads/g11-v40-drive-probe-20261213'
+                      and env['GITHUB_EVENT_NAME'] == 'push' and env['GITHUB_RUN_ATTEMPT'] == '1'
+                      and not env['RUNNER_DIAGNOSTIC'] and not env.get('RUNNER_DEBUG'))
+              before, head = env['PARENT'], env['APPROVED']
+              require(before == env['BEFORE'] and head == env['GITHUB_SHA'] == env['GITHUB_WORKFLOW_SHA']
+                      and before != head and all(re.fullmatch('[a-f0-9]{40}', x) for x in (before, head)))
+              expected = env['TARGET_HASH']
+              require(re.fullmatch('[a-f0-9]{64}', expected) and re.fullmatch('[0-9]{10}', env['ISSUED']))
+              issued = int(env['ISSUED'])
+              require(0 <= now() - issued < 900)
+              pattern = bytes(range(251))*1044 + b'Z'*(-251*1044 % 262144)
+              data = b''.join(i.to_bytes(8,'big') + pattern[8:] for i in range(0,N,len(pattern)))[:N]
+              require(len(data) == N and hashlib.sha256(data).hexdigest() == HASH)
+
+              def request(path, payload=None):
+                  require(0 <= now() - issued < 840)
+                  upload = payload is not None
+                  host = 'uploads.github.com' if upload else 'api.github.com'
+                  headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'recovery-probe',
+                             'Authorization': 'Bearer ' + pat, 'Connection': 'close', 'Accept-Encoding': 'identity'}
+                  if upload:
+                      headers.update({'Content-Type':'application/octet-stream', 'Content-Length': str(len(payload))})
+                  c = connect(host, timeout=20)
+                  try:
+                      c.request('POST' if upload else 'GET', path, body=payload, headers=headers)
+                      r = c.getresponse()
+                      require(r.status == (201 if upload else 200) and (upload or r.getheader('Location') is None)
+                              and r.getheader('Link') is None
+                              and r.getheader('Content-Type', '').split(';')[0] == 'application/json' and 0 <= now() - issued < 900)
+                      raw = r.read(131073)
+                      require(len(raw) <= 131072)
+                      obj = json.loads(raw)
+                      if upload:
+                          address = 'https://api.github.com' + base + '/releases/assets/' + number(obj['id'])
+                          require(obj['url'] == address and r.getheader('Location') in (None, address))
+                      return obj
+                  finally:
+                      c.close()
+
+              def number(x):
+                  require(type(x) is int and x > 0)
+                  return str(x)
+
+              def owner(o):
+                  require(o['id'] == OWNER and o['login'] == 'tatsuuut' and o['type'] == 'User')
+
+              owner(request('/user'))
+              options = request('/user/repos?affiliation=owner&visibility=private&per_page=2')
+              require(isinstance(options, list) and len(options) == 1)
+              repo = options[0]
+              name = repo['full_name']
+              require(hashlib.sha256(name.encode()).hexdigest() == NAME_HASH)
+              owner(repo['owner'])
+              rid = number(repo['id'])
+              base = '/repos/' + name
+              done = {}
+              chunks = (data[:CUT], data[CUT:])
+
+              def check_asset(a, i):
+                  label, digest = PARTS[i]
+                  require(a['name'] == label and a['state'] == 'uploaded'
+                          and a['size'] == len(chunks[i]) and a['digest'] == 'sha256:' + digest)
+                  owner(a['uploader'])
+                  return number(a['id'])
+
+              def inspect():
+                  info = request(base)
+                  owner(info['owner'])
+                  require(info['private'] is True and info['visibility'] == 'private'
+                          and number(info['id']) == rid and info['full_name'] == name
+                          and info['fork'] is False and info['archived'] is False
+                          and info['disabled'] is False and info['default_branch'] == 'main')
+                  releases = request(base + '/releases?per_page=2')
+                  require(isinstance(releases, list) and len(releases) == 1)
+                  did = number(releases[0]['id'])
+                  d = request(base + '/releases/' + did)
+                  require(number(d['id']) == did)
+                  owner(d['author'])
+                  require(d['draft'] is True and d['published_at'] is None
+                          and d['tag_name'] == 'recovery-probe-20261213')
+                  pin = ':'.join((str(OWNER), rid, did, name, d['tag_name']))
+                  require(hashlib.sha256(pin.encode()).hexdigest() == expected)
+                  path = base + '/releases/' + did + '/assets'
+                  require(d['upload_url'] == 'https://uploads.github.com' + path + '{?name,label}')
+                  assets = request(path + '?per_page=3')
+                  for rows in (d['assets'], assets):
+                      require(isinstance(rows, list) and len(rows) == len(done))
+                      for a in rows:
+                          require(number(a['id']) in done)
+                          i = done[number(a['id'])]
+                          require(check_asset(a, i) == number(a['id']))
+                      require({number(a['id']) for a in rows} == set(done))
+                  return path
+
+              path = inspect()
+              for i, piece in enumerate(chunks):
+                  label, digest = PARTS[i]
+                  require(hashlib.sha256(piece).hexdigest() == digest)
+                  saved = request(path + '?name=' + label, piece)
+                  aid = check_asset(saved, i)
+                  require(aid not in done)
+                  done[aid] = i
+                  # POST connection closed. Reconcile on fresh TLS connections before continuing.
+                  require(inspect() == path)
+              require(len(done) == 2 and 0 <= now() - issued < 900)
+
+          if __name__ == '__main__':
+              try:
+                  probe(os.environ, http.client.HTTPSConnection, time.time)
+              except BaseException:
+                  raise SystemExit('STOP: owner verification required') from None
+              print('SYNTHETIC_ONLY parts=2 offset=2097152 bytes=8388625 sha256='+HASH+' OWNER_READBACK_PENDING')
+          PY
