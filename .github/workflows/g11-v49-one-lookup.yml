@@ -1,0 +1,65 @@
+name: G11 V49 one metadata check
+on:
+  push:
+    branches: [g11-v40-drive-probe-20261213]
+    paths: [.github/workflows/g11-v49-one-lookup.yml]
+permissions: {}
+jobs:
+  lookup:
+    name: G11 V49 lookup only
+    if: >-
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      github.repository_id == '1367703708' &&
+      github.actor == 'tatsuuut' &&
+      github.ref == 'refs/heads/g11-v40-drive-probe-20261213' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false &&
+      github.event.before == 'a18e5ed8852f123cee7462c9aaf8018a07a257e1' &&
+      github.event.after == github.sha &&
+      github.event.commits[0].id == github.sha &&
+      github.event.commits[1] == null &&
+      github.run_attempt == 1 &&
+      github.run_number == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: read
+    steps:
+      - name: Require clean hosted Linux and the pinned version inputs
+        timeout-minutes: 1
+        env:
+          DEBUG_RELEASE_BLOCK: ${{ runner.debug == '1' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$DEBUG_RELEASE_BLOCK" = false
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test -z "$(find . -mindepth 1 -maxdepth 1 -print -quit)"
+          zstd --version >/dev/null
+          version=$(printf %s '.relay-cache/state.tgz.gpg|zstd-without-long|1.0' | sha256sum | cut -d ' ' -f1)
+          test "$version" = 46ce5f7f79155d6ce67c125fbde42747e8302a1ee4bc9609b08cf3bcb98402b8
+      - name: One official lookup without archive download
+        id: exact
+        timeout-minutes: 2
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: g11-state-v4-published-2026-12-09-48297816408
+          lookup-only: 'true'
+          fail-on-cache-miss: 'true'
+      - name: Require literal true and both exact keys with empty workspace
+        timeout-minutes: 1
+        shell: bash
+        env:
+          HIT: ${{ steps.exact.outputs.cache-hit }}
+          PRIMARY: ${{ steps.exact.outputs.cache-primary-key }}
+          MATCHED: ${{ steps.exact.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          test -z "$(find . -mindepth 1 -maxdepth 1 -print -quit)"
+          test "$HIT" = true
+          test "$PRIMARY" = g11-state-v4-published-2026-12-09-48297816408
+          test "$MATCHED" = "$PRIMARY"
+          printf '%s\n' 'G11 V49 | EXACT LOOKUP | EMPTY WORKSPACE | NO RESTORE'
