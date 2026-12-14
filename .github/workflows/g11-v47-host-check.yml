@@ -1,0 +1,302 @@
+name: G11 V47 host check
+on:
+  push:
+    branches: [g11-v40-drive-probe-20261213]
+    paths: [.github/workflows/g11-v47-host-check.yml]
+permissions: {}
+jobs:
+  preflight:
+    name: G11 V47 host check
+    if: >-
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      github.actor == 'tatsuuut' &&
+      github.ref == 'refs/heads/g11-v40-drive-probe-20261213' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false &&
+      github.event.before == '33141c4b1a6f5062ab3bed82e2884b45c4f0e399' &&
+      github.event.after == github.sha &&
+      github.event.commits[0].id == github.sha &&
+      github.event.commits[1] == null &&
+      github.run_attempt == 1 &&
+      github.run_number == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    steps:
+      - name: Measure host-only fences on new synthetic descriptors
+        env:
+          DEBUG_RELEASE_BLOCK: ${{ runner.debug == '1' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$DEBUG_RELEASE_BLOCK" = false
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "${RUNNER_DEBUG:-0}" != 1
+          umask 077
+          scratch="$(/usr/bin/mktemp -d -- "${RUNNER_TEMP:?}/host.XXXXXXXXXX")"
+          trap '/usr/bin/rmdir -- "$scratch"' EXIT
+          cd -- "$scratch"
+          /usr/bin/env -i LANG=C /usr/bin/timeout --signal=TERM --kill-after=3s 265s /usr/bin/python3 -IBS - --fresh-hosted-synthetic <<'SYNTHETIC_BODY'
+          """Synthetic Linux host fences. No cache lookup, decoder input or path from the caller.
+          
+          Payload writers are child processes with only an anonymous destination and a read pipe.
+          The controller checks the descriptors, actual allocations and stop reasons.
+          """
+          from contextlib import contextmanager
+          import ctypes
+          import errno
+          import json
+          import mmap
+          import os
+          import resource
+          import select
+          import signal
+          import socket
+          import stat
+          import sys
+          import tarfile
+          import time
+          
+          
+          MIB = 1 << 20
+          SLACK = 1153 * MIB
+          ARCHIVE = 4352 * MIB
+          OUTPUT = 5120 * MIB
+          MODE = os.O_TMPFILE | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC
+          
+          
+          def require(ok, code):
+              if not ok:
+                  raise RuntimeError(code)
+          
+          
+          def filter_calls(names, allow):
+              lib = ctypes.CDLL('libseccomp.so.2')
+              p, i, u = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint
+              lib.seccomp_init.argtypes = [u]
+              lib.seccomp_init.restype = p
+              lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+              lib.seccomp_rule_add.argtypes = [p,u,i,u]
+              lib.seccomp_load.argtypes = [p]
+              permit, deny = 0x7fff0000, 0x00050000 | errno.EPERM
+              policy = lib.seccomp_init(deny if allow else permit)
+              require(policy, 'POLICY')
+              for name in names:
+                  nr = lib.seccomp_syscall_resolve_name(name.encode('ascii'))
+                  require(nr >= 0 and lib.seccomp_rule_add(
+                      policy, permit if allow else deny, nr, 0) == 0, 'RULE')
+              require(lib.seccomp_load(policy) == 0, 'FILTER')
+          
+          
+          def offline():
+              # The controller inherits only the three standard streams. No staged worker
+              # inherits even those. Refuse sockets in the parent before entering any test.
+              os.closerange(3, 1 << 20)
+              filter_calls(('socket','socketpair','connect','sendto','sendmsg','sendmmsg',
+                            'io_uring_setup'), False)
+              must_fail(lambda: socket.socket(), errno.EPERM)
+          
+          
+          def must_fail(fn, expected):
+              try:
+                  fn()
+              except OSError as exc:
+                  require(exc.errno == expected, 'WRONG_ERRNO')
+              else:
+                  raise RuntimeError('NOT_BLOCKED')
+          
+          
+          @contextmanager
+          def fresh(directory):
+              fd = os.open('.', MODE, 0o600, dir_fd=directory)
+              try:
+                  st = os.fstat(fd)
+                  require(stat.S_ISREG(st.st_mode) and st.st_nlink == st.st_size == 0
+                          and not st.st_mode & 0o077 and st.st_uid == os.geteuid(), 'TEMPORARY')
+                  yield fd
+              finally:
+                  os.close(fd)
+          
+          
+          def free(directory):
+              info = os.fstatvfs(directory)
+              return info.f_bavail * info.f_frsize
+          
+          
+          def space(directory, sizes, slack):
+              fs = os.fstatvfs(directory)
+              unit = fs.f_frsize
+              required = slack + sum(((n + unit - 1)//unit)*unit for n in sizes)
+              available = fs.f_bavail * unit
+              require(available >= required, 'FREE_SPACE')
+              return required, available
+          
+          
+          def child(mode, src, dst, bound, deadline, mark):
+              require(0 < bound <= OUTPUT and time.monotonic() < deadline, 'BOUND')
+              signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+              signal.signal(signal.SIGALRM, signal.SIG_DFL)
+              signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+              signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline-time.monotonic()))
+              low, high = sorted((src,dst))
+              os.closerange(0,low)
+              os.closerange(low+1,high)
+              os.closerange(high+1,1 << 20)
+              for kind, n in ((resource.RLIMIT_CORE,0),(resource.RLIMIT_FSIZE,bound),
+                              (resource.RLIMIT_AS,256*MIB)):
+                  resource.setrlimit(kind,(n,n))
+              filter_calls(('read','write','futex','clock_gettime','brk','mmap','mremap','munmap',
+                            'madvise','mprotect','exit','exit_group','rt_sigreturn','rt_sigprocmask',
+                            'getpid','gettid'), True)
+              if mode == 'fence':
+                  must_fail(lambda: os.open('..', MODE, 0o600), errno.EPERM)
+                  must_fail(lambda: os.open('/dev/null', os.O_WRONLY), errno.EPERM)
+                  must_fail(lambda: socket.socket(), errno.EPERM)
+              elif mode == 'read_only':
+                  must_fail(lambda: os.write(dst, b'x'), errno.EBADF)
+              elif mode == 'stall':
+                  mark[0] = 1
+                  os.read(src, 1)  # deliberately held open by the parent
+                  raise RuntimeError('UNEXPECTED_RELEASE')
+              elif mode == 'fill':
+                  chunk = b'\x6a' * min(MIB, bound)
+                  remaining = bound
+                  while remaining:
+                      n = min(len(chunk), remaining)
+                      require(os.write(dst, chunk[:n]) == n, 'SHORT_WRITE')
+                      remaining -= n
+                  must_fail(lambda: os.write(dst, b'x'), errno.EFBIG)
+              else:
+                  raise RuntimeError('MODE')
+              mark[0] = 2
+          
+          
+          def supervised(mode, fd, bound, deadline):
+              # pidfds bind stop and wait to our own child. The outer job and process
+              # watchdogs additionally cover the supervisor and any blocking disk call.
+              with mmap.mmap(-1, 1) as mark:
+                  src, hold = os.pipe2(os.O_CLOEXEC)
+                  try:
+                      pid = os.fork()
+                      if not pid:
+                          try:
+                              child(mode, src, fd, bound, deadline, mark)
+                          except BaseException:
+                              os._exit(97)
+                          os._exit(0)
+                      token = None
+                      try:
+                          token = os.pidfd_open(pid)
+                          watcher = select.poll()
+                          watcher.register(token, select.POLLIN)
+                          if mode == 'stall':
+                              while not mark[0] and time.monotonic() < deadline - 1:
+                                  require(not watcher.poll(10), 'EARLY_EXIT')
+                              require(mark[0] == 1 and not watcher.poll(100), 'STALL')
+                              signal.pidfd_send_signal(token, signal.SIGKILL)
+                          wait = int(1000 * (deadline - time.monotonic()))
+                          require(wait > 0 and watcher.poll(wait), 'TIMEOUT')
+                      finally:
+                          # The process identifier cannot be reused before waitpid.
+                          try:
+                              os.kill(pid, signal.SIGKILL)
+                          except ProcessLookupError:
+                              pass
+                          code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+                          if token is not None:
+                              os.close(token)
+                      expected = (-signal.SIGKILL, 1) if mode == 'stall' else (0, 2)
+                      require((code, mark[0]) == expected and time.monotonic() < deadline,
+                              'WORKER_' + mode)
+                  finally:
+                      os.close(src)
+                      os.close(hold)
+          
+          
+          def pre_payload(fd):
+              # Only a locally generated 512-byte header. The public host test checks
+              # the pre-write hook. No repository decoder or real input is involved.
+              for outer, logical, expected in ((ARCHIVE+1,1,'OUTER'),(512,OUTPUT+1,'INNER'),
+                                                (512,OUTPUT,'FRAMING')):
+                  entry = tarfile.TarInfo('synthetic.bin')
+                  entry.size = logical
+                  header = entry.tobuf(format=tarfile.USTAR_FORMAT)
+                  try:
+                      require(0 < outer <= ARCHIVE, 'OUTER')
+                      n = tarfile.TarInfo.frombuf(header,'ascii','strict').size
+                      require(0 < n <= OUTPUT, 'INNER')
+                      require(n + (-n)%512 + 1536 <= OUTPUT, 'FRAMING')
+                  except RuntimeError as exc:
+                      require(str(exc) == expected and os.fstat(fd).st_size == 0, 'ORDER')
+                  else:
+                      raise RuntimeError('UNEXPECTED_ACCEPT')
+          
+          
+          def physical_pair(directory, sizes, slack, deadline):
+              required, before = space(directory, sizes, slack)
+              rows = []
+              with fresh(directory) as archive, fresh(directory) as member:
+                  for fd, n in zip((archive, member), sizes, strict=True):
+                      require(time.monotonic() < deadline, 'DEADLINE')
+                      os.posix_fallocate(fd, 0, n)
+                      require(os.fstat(fd).st_blocks * 512 >= n, 'UNRESERVED')
+                  require(free(directory) >= slack, 'RESERVE_LOST')
+                  for fd, n in zip((archive, member), sizes, strict=True):
+                      supervised('fill', fd, n, deadline)
+                      os.fsync(fd)
+                      st = os.fstat(fd)
+                      require(st.st_size == n and st.st_blocks * 512 >= n
+                              and os.lseek(fd, 0, os.SEEK_HOLE) == n, 'HOLE_OR_LIMIT')
+                      rows.append(dict(bytes=n, allocated=st.st_blocks * 512, overrun='EFBIG'))
+                  remaining = free(directory)
+                  require(remaining >= slack and time.monotonic() < deadline, 'RESERVE_LOST')
+              return dict(required=required, free_before=before, free_while_held=remaining,
+                          both_reservations=rows, spare_required=slack)
+          
+          
+          def run():
+              require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode and
+                      not set(os.environ) - {'LANG', 'LC_CTYPE'} and os.geteuid() != 0,
+                      'ENVIRONMENT')
+              started = time.monotonic()
+              deadline = started + 250
+              os.umask(0o077)
+              offline()
+              directory = os.open('.', os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+              try:
+                  root = os.fstat(directory)
+                  require(root.st_uid == os.geteuid() and stat.S_IMODE(root.st_mode) == 0o700
+                          and not os.listdir(directory), 'SCRATCH')
+                  sizes = (ARCHIVE, OUTPUT)
+                  required, initial = space(directory, sizes, SLACK)
+                  print(json.dumps(dict(phase='preflight', required=required, free=initial)), flush=True)
+                  with fresh(directory) as fd:
+                      supervised('fence', fd, ARCHIVE, deadline)
+                      supervised('stall', fd, ARCHIVE, deadline)
+                      ro = os.open('/proc/self/fd/' + str(fd), os.O_RDONLY | os.O_CLOEXEC)
+                      try:
+                          require(os.path.samestat(os.fstat(fd), os.fstat(ro)), 'READ_ONLY_FD')
+                          supervised('read_only', ro, OUTPUT, deadline)
+                      finally:
+                          os.close(ro)
+                      require(os.fstat(fd).st_size == 0, 'SIDE_EFFECT')
+                      pre_payload(fd)
+                  result = physical_pair(directory, sizes, SLACK, deadline)
+                  require(not os.listdir(directory) and time.monotonic() < deadline, 'CLEANUP')
+                  result.update(scope='synthetic_host_only', time_ms=int((time.monotonic()-started)*1000),
+                                stall='killed_and_reaped', read_only='EBADF',
+                                header_only=['outer','inner','framing'], outside_open='EPERM',
+                                socket='EPERM', real_source_admitted=False, attempt_reusable=False)
+                  print(json.dumps(result, sort_keys=True), flush=True)
+              finally:
+                  os.close(directory)
+          
+          
+          if __name__ == '__main__':
+              require(sys.argv == ['-', '--fresh-hosted-synthetic'], 'HOSTED_ONLY')
+              run()
+          SYNTHETIC_BODY
