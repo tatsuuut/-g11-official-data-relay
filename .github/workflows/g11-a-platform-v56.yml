@@ -1,0 +1,74 @@
+# Inert source. Reviewed relay branch only. No secrets, checkout or dispatch.
+name: G11 A request host V66
+on:
+  push:
+    branches: [g11-v40-drive-probe-20261213]
+    paths: [.g11-a-platform-v56]
+permissions: {}
+cache-mode: none
+jobs:
+  hostname:
+    if: >-
+      github.actor == 'tatsuuut' && github.actor_id == '320783670' &&
+      github.repository == 'tatsuuut/-g11-official-data-relay' && github.event_name == 'push' &&
+      github.event.before == 'fd175bfb0c341d33501215c2d5dff194f1c100a6' && github.event.after == github.sha &&
+      github.event.commits[0].id == github.sha && github.event.commits[1] == null &&
+      github.event.created == false && github.event.deleted == false &&
+      github.repository_id == '1367703708' && github.event.forced == false &&
+      github.ref == 'refs/heads/g11-v40-drive-probe-20261213' &&
+      github.run_number == 1 && github.run_attempt == 1
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Request host and cryptography ABI
+        shell: /usr/bin/python3 -IBS {0}
+        run: |
+          import os, re, sys, urllib.parse
+          expected = dict(GITHUB_TRIGGERING_ACTOR='tatsuuut',GITHUB_ACTOR='tatsuuut',
+              GITHUB_ACTOR_ID='320783670',GITHUB_REPOSITORY_ID='1367703708',
+              GITHUB_REPOSITORY='tatsuuut/-g11-official-data-relay',GITHUB_REF='refs/heads/g11-v40-drive-probe-20261213',GITHUB_RUN_NUMBER='1',
+              GITHUB_RUN_ATTEMPT='1',GITHUB_EVENT_NAME='push',RUNNER_OS='Linux',RUNNER_ARCH='X64',
+              GITHUB_WORKFLOW_REF='tatsuuut/-g11-official-data-relay/.github/workflows/g11-a-platform-v56.yml@refs/heads/g11-v40-drive-probe-20261213')
+          head = os.getenv('GITHUB_SHA','')
+          if (not re.fullmatch('[a-f0-9]{40}',head) or head!=os.getenv('GITHUB_WORKFLOW_SHA')
+                  or any(os.getenv(k)!=v for k,v in expected.items())):
+              sys.exit('HOLD')
+          def observed():
+              if os.getenv("RUNNER_DEBUG") or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+                  return
+              raw = os.getenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+              if not re.fullmatch(r"[!-~]{1,4096}", raw) or "#" in raw:
+                  return
+              parts = urllib.parse.urlsplit(raw)
+              host = parts.netloc
+              if (parts.scheme == "https" and len(host) <= 253 and
+                  re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host) and
+                  host != "token.actions.githubusercontent.com" and
+                  parts.path.startswith("/") and not parts.path.startswith("//") and parts.query):
+                  return host
+          try:
+              name = observed()
+          except Exception:
+              name = None
+          if not name or name=='g11-a-control-v56.higatatsunori2.workers.dev':
+              sys.exit("HOLD")
+
+
+          def system_abi():
+              sys.path.append('/usr/lib/python3/dist-packages')
+              from cryptography.hazmat.primitives.asymmetric import ed25519, x25519, rsa
+              from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+              from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+              from cryptography.hazmat.backends import default_backend
+              b=default_backend()
+              return int(b.ed25519_supported() and b.x25519_supported() and callable(AESGCM)
+                         and callable(HKDF) and callable(rsa.RSAPublicNumbers))
+
+          def bit(test):
+              try: return 1 if test()==1 else 0
+              except Exception: return 0
+          if bit(system_abi)!=1: sys.exit('HOLD')
+          print('A66_ABI=1')
+          print('OIDC_REQUEST_HOST=' + name)
