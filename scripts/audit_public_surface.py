@@ -161,6 +161,7 @@ ALLOWED_FILES = {
     "scripts/dynamic_last_race_heartbeat.py",
     "scripts/test_dynamic_last_race_heartbeat.py",
     "scripts/test_scheduled_phase_routing.py",
+    "scripts/morning_start_v1.py",
     "scripts/predeadline_watchdog_v1.py",
     "scripts/test_predeadline_watchdog_v1.py",
 }
