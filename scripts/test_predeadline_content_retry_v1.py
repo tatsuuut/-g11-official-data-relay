@@ -10,11 +10,10 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import textwrap
 import types
 import unittest
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import predeadline_content_retry_v1 as retry
 
@@ -197,15 +196,6 @@ class RetryTests(unittest.TestCase):
         self.responses = {r['SOURCE_ID']: ['complete'] for r in self.plan}
         return [task['SOURCE_ID'] for task in self.plan]
 
-    def test_consumed_last_slot_never_waits_for_another_warm_capture(self):
-        first = {'ACQUIRED': [], 'LATE_CAPTURED': ['expired'], 'MISSED': ['expired']}
-        capture = Mock()
-        with patch.dict(os.environ, {'GITHUB_RUN_ID': '43', 'G11_WARM_FIRST_PUBLIC_READBACK': '43',
-                                     'G11_WARM_CAPTURE_REMAINING': '1'}):
-            self.assertIs(retry.resume_at_warm_due(first, self.runner, capture, 1), first)
-        capture.assert_not_called()
-        self.assertFalse(self.sleeps)
-
     def test_cancelled_venue_skips_new_gets_but_processes_other_venues_and_saved_receipts(self):
         before, odds = self.setup_paced_day()
         other_tasks = [dict(task, RACE_KEY=task['RACE_KEY'].replace('-14-', '-18-'),
@@ -237,420 +227,6 @@ class RetryTests(unittest.TestCase):
                 self.plan.append(row)
                 self.responses[row['SOURCE_ID']] = ['complete']
 
-    def normal_partial_capture(self):
-        self.setup_paced_day(degraded=True)
-        self.now = datetime.fromisoformat('2026-11-27T16:23:45+09:00')
-        self.prior_start = self.now - timedelta(seconds=30)
-        self.plan, self.responses = [], {}
-        self.runner._formal_prediction_scope = lambda *_a, **_k: (
-            {}, {task['RACE_KEY'] for task in self.plan}, [])
-        for key, minute in [('20261127-24-03', 30), ('20261127-20-04', 35),
-                            ('20261127-07-04', 35), ('20261127-01-04', 35)]:
-            end = self.now.replace(minute=minute, second=0)
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                row = self.task(kind, key)
-                row.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
-                           MUST_FINISH_BEFORE_JST=end.isoformat())
-                self.plan.append(row)
-                self.responses[row['SOURCE_ID']] = ['complete']
-
-    def saved_unavailable_tasks(self, *, future=False):
-        # The Nov27 job diagnostics repeated these four already-closed races
-        # before each new capture. Availability is still verified by the native
-        # collector; public diagnostics conceal the original reason and SHA.
-        rows = [('20261127-17-08', '13:20'), ('20261127-17-09', '13:53'),
-                ('20261127-17-12', '15:28'), ('20261127-13-12', '16:05')]
-        if future:
-            rows.append(('20261127-24-05', '16:30'))
-        terminal, added = {}, []
-        for key, clock in rows:
-            end = datetime.fromisoformat('2026-11-27T' + clock + ':00+09:00')
-            terminal[key] = {'SNAPSHOT_SHA256':hashlib.sha256(key.encode()).hexdigest()}
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                task = self.task(kind, key)
-                task.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
-                            MUST_FINISH_BEFORE_JST=end.isoformat())
-                added.append(task)
-        self.plan[:0] = added
-        helper = self.original.__globals__['PREDEADLINE_AVAILABILITY']
-        helper.load_verified = lambda _store, key: terminal.get(key)
-        helper.unavailable_item = lambda task, proof: {
-            'SOURCE_ID':task['SOURCE_ID'], 'RACE_KEY':task['RACE_KEY'],
-            'REASON':helper.REASON, 'AVAILABILITY_SNAPSHOT_SHA256':proof['SNAPSHOT_SHA256']}
-        return terminal
-
-    def seed_public_receipt(self, first):
-        out = self.root / '.relay-output'
-        out.mkdir(exist_ok=True)
-        day = first['OPERATIONAL_DATE_JST']
-        runtime = first['CRITICAL'].get('RUNTIME_SOURCE_SHA', 'd'*40)
-        raw = json.dumps({'operational_date_jst':day, 'stage':'PREDEADLINE', 'status':'PASS',
-            'source':{'run_id':int(first['CRITICAL']['LAST_CRITICAL_RUN_ID']), 'github_sha':runtime},
-            'daily_runtime':{'schema':'G11_DAILY_RUNTIME_AUTHORITY_V1',
-                'operational_date_jst':day, 'phase':'PREDEADLINE', 'immutable':True,
-                'authority_sha256':first['CRITICAL']['AUTHORITY_SHA256'], 'runtime_source_sha':runtime}}).encode()
-        accepted = 'b'*64
-        (out / 'hot-delta-readback.json').write_bytes(raw)
-        (out / 'hot-delta-accepted').write_text(accepted + '\n')
-        receipt = {'schema':'G11_DAILY_SITE_DELIVERY_RECEIPT_V1',
-            'operational_date_jst':day, 'phase':'PREDEADLINE',
-            'authority_sha256':first['CRITICAL']['AUTHORITY_SHA256'],
-            'runtime_source_sha':runtime,
-            'site_payload_sha256':accepted, 'site_get_sha256':hashlib.sha256(raw).hexdigest(),
-            'http_success':True, 'site_get_readback':'PASS'}
-        path = self.root / '.relay-state' / 'daily-runtime' / day / 'delivery' / 'PREDEADLINE' / (accepted+'.json')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(receipt))
-        return path
-
-    def test_normal_partial_capture_reuses_same_worker_only_after_public_readback(self):
-        self.normal_partial_capture()
-        expected = [task['SOURCE_ID'] for task in self.plan]
-        output = self.root / 'github-output'
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true', 'GITHUB_OUTPUT':str(output)}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(first['ACQUIRED'], expected[:2])
-        self.assertEqual(first['WARM_REMAINING'], 6)
-        self.assertEqual(output.read_text(), 'warm=true\n')
-        self.assertEqual(self.now.isoformat(), '2026-11-27T16:24:15+09:00')
-        original = {sid:(self.root/'snapshots/predeadline'/f'{sid}.json').read_bytes()
-                    for sid in expected[:2]}
-        # The first native LOCK, verified saved checkpoint and public readback
-        # complete before the same worker can enter this remaining-slots pass.
-        self.sleep(30)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                'G11_WARM_CAPTURE_REMAINING':'6', 'GITHUB_RUN_ID':'41',
-                'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-            second = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(second['ACQUIRED'], expected[2:])
-        self.assertNotIn('WARM_REMAINING', second)
-        self.assertEqual(self.sleeps, [30, 30, 15, 30, 30, 30, 30, 30])
-        self.assertEqual([sid for sid, _ in self.attempts], expected)
-        self.assertEqual(len(self.attempts), 8)
-        self.assertTrue(all(at >= datetime.fromisoformat('2026-11-27T16:25:00+09:00')
-                            for _, at in self.attempts[2:]))
-        self.assertTrue(all((end-start).total_seconds() >= 30
-                            for (_, start), (_, end) in zip(self.attempts, self.attempts[1:])))
-        self.assertEqual(original, {sid:(self.root/'snapshots/predeadline'/f'{sid}.json').read_bytes()
-                                    for sid in expected[:2]})
-        self.assertEqual(self.plan[2]['DUE_AT_JST'], '2026-11-27T16:28:00+09:00')
-
-    def test_closed_plan_bound_unavailable_history_does_not_disable_normal_warm(self):
-        self.normal_partial_capture()
-        # Replay the observed first e044 run's timing and race order, without
-        # its response bodies or models (run45962493090/job140384080591).
-        self.now = datetime.fromisoformat('2026-11-27T17:05:14+09:00')
-        self.prior_start = self.now - timedelta(seconds=30)
-        self.plan, self.responses = [], {}
-        for key, cutoff in [('20261127-01-05', '17:11'), ('20261127-15-05', '17:16'),
-                            ('20261127-24-05', '17:22')]:
-            end = datetime.fromisoformat('2026-11-27T' + cutoff + ':00+09:00')
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                task = self.task(kind, key)
-                task.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
-                            MUST_FINISH_BEFORE_JST=end.isoformat())
-                self.plan.append(task)
-                self.responses[task['SOURCE_ID']] = ['complete']
-        self.saved_unavailable_tasks()
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(len(first['UNAVAILABLE']), 8)
-        self.assertEqual(len(first['ACQUIRED']), 2)
-        self.assertEqual(self.now.isoformat(), '2026-11-27T17:05:44+09:00')
-        # Closed tasks need no guessed failure classification. Keep their
-        # diagnostics intact even if their original cause has no public label.
-        for row in first['UNAVAILABLE']:
-            row['REASON'] = 'UNCLASSIFIED'
-            row.pop('AVAILABILITY_SNAPSHOT_SHA256')
-        before = copy.deepcopy(first['UNAVAILABLE'])
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            armed = retry.arm_normal_warm(first, self.runner, 8, early_capture=True)
-        self.assertEqual(armed['WARM_REMAINING'], 6)
-        self.assertEqual(armed['UNAVAILABLE'], before)
-        self.assertEqual(len(self.attempts), 2)
-
-    def test_verified_live_withdrawal_does_not_hide_next_due_from_warm_wait(self):
-        self.normal_partial_capture()
-        self.saved_unavailable_tasks(future=True)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(len(first['UNAVAILABLE']), 10)
-        self.assertEqual(first['WARM_REMAINING'], 6)
-        saved = copy.deepcopy(first['UNAVAILABLE'])
-        self.sleep(30)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                'G11_WARM_CAPTURE_REMAINING':'6', 'GITHUB_RUN_ID':'41',
-                'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-            second = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(len(second['ACQUIRED']), 6)
-        self.assertEqual(second['UNAVAILABLE'], saved)
-        self.assertEqual(self.sleeps[2], 15)
-        self.assertEqual(len(self.attempts), 8)
-        self.assertFalse(any(sid in {row['SOURCE_ID'] for row in saved} for sid, _ in self.attempts))
-
-    def test_live_unknown_unavailable_or_wrong_plan_binding_still_blocks_warm(self):
-        self.normal_partial_capture()
-        self.saved_unavailable_tasks(future=True)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        for mode in ('unknown-live', 'missing-proof', 'wrong-race', 'wrong-source', 'previous-day'):
-            with self.subTest(mode=mode):
-                damaged = copy.deepcopy(first)
-                row = damaged['UNAVAILABLE'][-1]
-                if mode == 'unknown-live': row['REASON'] = 'SOURCE_TECHNICAL_RETRY_EXHAUSTED'
-                if mode == 'missing-proof': row.pop('AVAILABILITY_SNAPSHOT_SHA256')
-                if mode == 'wrong-race': row['RACE_KEY'] = '20261127-24-04'
-                if mode == 'wrong-source': row['SOURCE_ID'] = 'odds3t-20261127-24-04'
-                if mode == 'previous-day': row['RACE_KEY'] = '20261126-24-05'
-                with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-                    armed = retry.arm_normal_warm(damaged, self.runner, 8, early_capture=True)
-                self.assertNotIn('WARM_REMAINING', armed)
-        self.assertEqual(len(self.attempts), 2)
-
-    def test_closed_unavailable_does_not_bypass_live_failure_or_host_stop(self):
-        self.normal_partial_capture()
-        self.saved_unavailable_tasks()
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        for field in ('REJECTED', 'RETRYABLE_FAILURES', 'TASK_DEFERRED', 'DEFERRED', 'HOST_STOP'):
-            with self.subTest(field=field):
-                blocked = copy.deepcopy(first)
-                self.state['STOPPED'] = field == 'HOST_STOP'
-                if field != 'HOST_STOP': blocked[field] = [{'REASON':'HTTP_403'}]
-                with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-                    armed = retry.arm_normal_warm(blocked, self.runner, 8, early_capture=True)
-                self.assertNotIn('WARM_REMAINING', armed)
-        self.assertEqual(len(self.attempts), 2)
-
-    def test_normal_partial_warm_retains_actual_frozen_authority_boundary(self):
-        self.normal_partial_capture()
-        self.install_actual_boundary()
-        (self.root/'manifest.json').write_text('{"OPERATIONAL_DATE_JST":"2026-11-27"}')
-        calls = []
-        daily = types.SimpleNamespace(
-            verify_runtime=lambda *a, **k: calls.append('runtime'),
-            verify_locks=lambda state, day, phase, **k: calls.append(phase))
-        with patch.dict('sys.modules', {'g11.relay':types.SimpleNamespace(daily_runtime_authority_v1=daily)}):
-            with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-                first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                    early_wait_seconds=0, early_capture=True)
-            self.sleep(30)
-            with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                    'G11_WARM_CAPTURE_REMAINING':str(first['WARM_REMAINING']), 'GITHUB_RUN_ID':'41',
-                    'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-                second = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                    early_wait_seconds=0, early_capture=True)
-        self.assertEqual(len(first['ACQUIRED'])+len(second['ACQUIRED']), 8)
-        self.assertEqual(calls, ['runtime', 'MORNING', 'PREDEADLINE']*3)
-        self.assertEqual(self.original, self.Runner.run_due_predeadline)
-
-    def test_normal_warm_contexts_restore_after_future_due_sleeper_raises(self):
-        import predeadline_capture_window_v1 as window
-        from test_predeadline_capture_window_v1 import VerifiedMarketTests
-        self.normal_partial_capture()
-        # Reuse the test's actual frozen odds/formal-plan function extraction;
-        # verified_odds_window still checks their real pinned source hashes.
-        market = VerifiedMarketTests()
-        market.setUp()
-        module = types.ModuleType('g11.canonical.official_pipeline')
-        module.CanonicalRunner = self.Runner
-        module.FORMAL_ADAPTER = market.official.FORMAL_ADAPTER
-        self.Runner._validated_odds_only_market = market.Runner._validated_odds_only_market
-        original_market = self.Runner._validated_odds_only_market
-        original_plan = module.FORMAL_ADAPTER._bind_predeadline_plan
-        opener = Mock()
-        self.runner.client.opener = opener
-        def sleep_failure(_seconds):
-            raise RuntimeError('warm due sleep fixture')
-        with patch.dict('sys.modules', {'g11.canonical.official_pipeline':module}), \
-                patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true', 'GITHUB_RUN_ID':'41'}):
-            with self.assertRaisesRegex(RuntimeError, 'warm due sleep fixture'):
-                with window.verified_odds_window(module) as admitted, retry.bounded_content_retry(early_capture=True):
-                    self.assertTrue(admitted)
-                    first = self.runner.run_due_predeadline(max_requests=8, early_wait_seconds=0)
-                    self.assertEqual(first['WARM_REMAINING'], 6)
-                    self.now = self.now.replace(minute=24, second=45)
-                    self.runner.sleeper = sleep_failure
-                    with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                            'G11_WARM_CAPTURE_REMAINING':'6', 'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-                        self.runner.run_due_predeadline(max_requests=8, early_wait_seconds=0)
-        self.assertIs(self.Runner.run_due_predeadline, self.original)
-        self.assertIs(self.Runner._validated_odds_only_market, original_market)
-        self.assertIs(module.FORMAL_ADAPTER._bind_predeadline_plan, original_plan)
-        self.assertIs(self.runner.client.opener, opener)
-        self.assertFalse(hasattr(self.Runner, '_g11_ten_minute_odds_window'))
-        self.assertEqual(len(self.attempts), 2)
-
-    def test_normal_warm_keeps_native_failure_cooldown_and_never_replays_first_sources(self):
-        self.normal_partial_capture()
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.now = self.now.replace(minute=25, second=0)
-        failed = self.plan[2]['SOURCE_ID']
-        self.responses[failed] = ['reject']
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                'G11_WARM_CAPTURE_REMAINING':'6', 'GITHUB_RUN_ID':'41',
-                'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-            second = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(len(second['ACQUIRED']), 5)
-        self.assertEqual([row['SOURCE_ID'] for row in second['REJECTED']], [failed])
-        self.assertEqual(self.counts[failed], 1)
-        self.assertTrue(all(self.counts[sid] == 1 for sid in first['ACQUIRED']))
-        self.assertEqual(self.state['CONTENT_INVALID_COUNTS'][failed], 1)
-        self.assertEqual(datetime.fromisoformat(second['REJECTED'][0]['RETRY_AT_JST']),
-                         self.state['SOURCE_PAUSE_UNTIL'][failed]+timedelta(seconds=60))
-        self.assertTrue(all((end-start).total_seconds() >= 30
-                            for (_, start), (_, end) in zip(self.attempts, self.attempts[1:])))
-        self.assertNotIn('WARM_REMAINING', second)
-
-    def test_normal_warm_never_bypasses_native_daily_request_cap(self):
-        self.normal_partial_capture()
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        before = list(self.writes)
-        self.now = self.now.replace(minute=25, second=0)
-        self.responses[self.plan[2]['SOURCE_ID']] = [PipelineError('DAILY_REQUEST_CAP')]
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                'G11_WARM_CAPTURE_REMAINING':str(first['WARM_REMAINING']), 'GITHUB_RUN_ID':'41',
-                'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-            with self.assertRaisesRegex(PipelineError, 'DAILY_REQUEST_CAP'):
-                retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                    early_wait_seconds=0, early_capture=True)
-        self.assertEqual(self.writes, before)
-        self.assertEqual(len(self.attempts), 3)
-
-    def test_verified_alternate_pair_does_not_hide_next_warm_due_or_get_downloaded_again(self):
-        if hashlib.sha256(inspect.getsource(self.original).encode()).hexdigest() != retry.ALTERNATE_COLLECTOR_SHA:
-            self.skipTest('retained collector predates shared alternate reuse')
-        self.normal_partial_capture()
-        self.now = self.now.replace(minute=24, second=45)
-        self.prior_start = self.now - timedelta(seconds=30)
-        key = self.plan[0]['RACE_KEY']
-        for prefix in ('published-exhibition-', 'venue-market-'):
-            (self.root/'snapshots/predeadline'/f'{prefix}{key}.json').write_text('retained alternate')
-        calls = []
-        def recheck(store, race, *_args):
-            self.assertEqual(race, key)
-            calls.append(race)
-        with patch.dict(self.original.__globals__, {
-                'PUBLISHED_PREVIEW':types.SimpleNamespace(race_roster=lambda *_: object(), read_observation=recheck),
-                'VENUE_MARKET':types.SimpleNamespace(recheck=recheck)}), \
-                patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                    'G11_WARM_CAPTURE_REMAINING':'6', 'GITHUB_RUN_ID':'41',
-                    'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-            result = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(result['ACQUIRED'], [task['SOURCE_ID'] for task in self.plan[2:]])
-        self.assertEqual(self.sleeps[0], 15)
-        self.assertEqual(len(self.attempts), 6)
-        self.assertFalse(any(sid.endswith(key) for sid, _ in self.attempts))
-        self.assertEqual(calls, [key]*4)  # Both native passes verify the saved alternate pair.
-
-    def test_normal_partial_capture_does_not_arm_failed_or_closed_budget(self):
-        for failed, budget in [(True, 8), (False, 2)]:
-            with self.subTest(failed=failed, budget=budget):
-                self.normal_partial_capture()
-                self.attempts, self.counts = [], {}
-                # Fresh saved input paths for each independent first pass.
-                for path in (self.root/'snapshots/predeadline').glob('*.json'):
-                    path.unlink()
-                if failed:
-                    self.responses[self.plan[0]['SOURCE_ID']] = [PipelineError('TIMEOUT')]
-                with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-                    first = retry.collect_with_retry(self.original, self.runner, max_requests=budget,
-                        early_wait_seconds=0, early_capture=True)
-                self.assertNotIn('WARM_REMAINING', first)
-                self.assertLessEqual(len(self.attempts), 2)
-
-    def test_normal_full_eight_capture_slots_do_not_open_another_pass(self):
-        self.normal_partial_capture()
-        self.now = self.now.replace(minute=25, second=0)
-        self.prior_start = self.now - timedelta(seconds=30)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            result = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(len(result['ACQUIRED']), 8)
-        self.assertNotIn('WARM_REMAINING', result)
-        self.assertEqual(len(self.attempts), 8)
-
-    def test_normal_partial_capture_needs_enabled_same_day_eligible_upcoming_task(self):
-        for mode in ('disabled', 'distant', 'excluded', 'cancelled', 'saved'):
-            with self.subTest(mode=mode):
-                self.normal_partial_capture()
-                self.attempts, self.counts = [], {}
-                for path in (self.root/'snapshots/predeadline').glob('*.json'):
-                    path.unlink()
-                if mode == 'distant':
-                    for task in self.plan[2:]:
-                        end = self.now.replace(minute=45, second=0)
-                        task.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
-                                    MUST_FINISH_BEFORE_JST=end.isoformat())
-                if mode == 'excluded':
-                    self.runner._formal_prediction_scope = lambda *_a, **_k: ({}, {self.plan[0]['RACE_KEY']}, [])
-                if mode == 'saved':
-                    for task in self.plan[2:]:
-                        (self.root/'snapshots/predeadline'/f'{task["SOURCE_ID"]}.json').write_text('{}')
-                cancelled = {task['RACE_KEY'][:-3]:'b'*64 for task in self.plan[2:]} if mode == 'cancelled' else {}
-                with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false' if mode == 'disabled' else 'true'}), \
-                        patch('predeadline_input_health_v1.verified_cancelled_venue_days', return_value=cancelled):
-                    first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                        early_wait_seconds=0, early_capture=True)
-                self.assertNotIn('WARM_REMAINING', first)
-
-    def test_warm_due_wait_requires_public_readback_and_respects_sixty_second_limit(self):
-        for marker, delay in [('', 15), ('other-run', 15), ('41', 61)]:
-            with self.subTest(marker=marker, delay=delay):
-                self.normal_partial_capture()
-                self.plan = self.plan[2:]
-                due = self.now + timedelta(seconds=delay)
-                for task in self.plan:
-                    task.update(DUE_AT_JST=(due+timedelta(minutes=3)).isoformat(),
-                                MUST_FINISH_BEFORE_JST=(due+timedelta(minutes=10)).isoformat())
-                self.attempts, self.sleeps = [], []
-                with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                        'G11_WARM_CAPTURE_REMAINING':'6', 'GITHUB_RUN_ID':'41',
-                        'G11_WARM_FIRST_PUBLIC_READBACK':marker}):
-                    result = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                        early_wait_seconds=0, early_capture=True)
-                self.assertFalse(result['ACQUIRED'])
-                self.assertFalse(self.attempts)
-                self.assertFalse(self.sleeps)
-
-    def test_warm_due_wait_rechecks_host_pause_and_late_wakeup(self):
-        for changed in ('host-paused', 'stopped', 'late'):
-            with self.subTest(changed=changed):
-                self.normal_partial_capture()
-                self.plan = self.plan[2:]
-                self.attempts, self.sleeps = [], []
-                self.now = self.now.replace(minute=24, second=45)
-                def wake(seconds):
-                    self.sleep(seconds)
-                    if changed == 'host-paused':
-                        self.state['PAUSE_UNTIL']['www.boatrace.jp'] = self.now + timedelta(minutes=5)
-                    elif changed == 'stopped':
-                        self.state['STOPPED'] = True
-                    else:
-                        self.now += timedelta(minutes=11)
-                self.runner.sleeper = wake
-                with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                        'G11_WARM_CAPTURE_REMAINING':'6', 'GITHUB_RUN_ID':'41',
-                        'G11_WARM_FIRST_PUBLIC_READBACK':'41'}):
-                    result = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                        early_wait_seconds=0, early_capture=True)
-                self.assertFalse(result['ACQUIRED'])
-                self.assertEqual(self.sleeps, [15])
-                self.assertFalse(self.attempts)
-
     def test_urgent_saved_pair_reaches_publication_before_six_remaining_gets(self):
         self.november20_congestion(next_minute=6)
         expected = [r['SOURCE_ID'] for r in self.plan]
@@ -672,58 +248,6 @@ class RetryTests(unittest.TestCase):
         self.assertEqual([sid for sid, _ in self.writes], expected)
         self.sleep(14 + 52 + 10)
         self.assertLess(self.now, datetime.fromisoformat(self.plan[2]['MUST_FINISH_BEFORE_JST']))
-
-    def test_tokuyama_ready_pair_uses_first_publication_before_later_races(self):
-        self.setup_paced_day(degraded=True)
-        self.now = datetime.fromisoformat('2026-12-03T12:35:03+09:00')
-        self.prior_start = self.now - timedelta(seconds=30)
-        self.plan = []
-        # Observed deadlines and initial response time in run 47028210568.
-        for key, minute in [('20261203-18-05', 40), ('20261203-21-09', 44),
-                            ('20261203-06-06', 46)]:
-            end = self.now.replace(minute=minute, second=0)
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                row = self.task(kind, key)
-                row.update(DUE_AT_JST=(end - timedelta(minutes=7)).isoformat(),
-                           MUST_FINISH_BEFORE_JST=end.isoformat())
-                self.plan.append(row)
-                self.responses[row['SOURCE_ID']] = ['complete']
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(first['ACQUIRED'], [row['SOURCE_ID'] for row in self.plan[:2]])
-        self.assertEqual(first['WARM_REMAINING'], 6)
-        self.assertEqual(len(self.attempts), 2)
-        self.assertEqual(self.now, datetime.fromisoformat('2026-12-03T12:35:33+09:00'))
-        self.sleep(retry.HANDOFF_SETUP_SECONDS)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                                    'G11_WARM_CAPTURE_REMAINING':'6'}):
-            warm = retry.collect_with_retry(self.original, self.runner, max_requests=6,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(warm['ACQUIRED'], [row['SOURCE_ID'] for row in self.plan[2:]])
-        self.assertEqual([sid for sid, _ in self.attempts], [row['SOURCE_ID'] for row in self.plan])
-        for row, (_, started) in zip(self.plan, self.attempts):
-            self.assertLess(started, datetime.fromisoformat(row['MUST_FINISH_BEFORE_JST']))
-        for (_, previous), (_, current) in zip(self.attempts, self.attempts[1:]):
-            self.assertGreaterEqual((current - previous).total_seconds(), retry.DEGRADED_SPACING_SECONDS)
-
-    def test_five_minute_handoff_preserves_time_for_later_paced_pair(self):
-        now = datetime.fromisoformat('2026-12-03T12:35:33+09:00')
-        deadline = now.replace(minute=40, second=0)
-        following_deadline = now.replace(minute=43, second=30)
-        key, later = '20261203-18-05', '20261203-21-09'
-        following = []
-        for kind in ('BEFOREINFO', 'ODDS3T'):
-            (self.root/'snapshots/predeadline'/f'{kind.lower()}-{key}.json').write_text('{}')
-            row = self.task(kind, later)
-            row.update(DUE_AT_JST=(following_deadline - timedelta(minutes=7)).isoformat(),
-                       MUST_FINISH_BEFORE_JST=following_deadline.isoformat())
-            following.append(row)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            task = dict(self.task('ODDS3T',key), MUST_FINISH_BEFORE_JST=deadline.isoformat())
-            self.assertFalse(retry.urgent_pair_handoff(self.runner.store, task,
-                deadline, now, following, {key, later}, {}, 6,
-                acquired=[task['SOURCE_ID']], plan=[task, *following]))
 
     def test_urgent_handoff_keeps_another_near_cutoff_in_the_first_capture(self):
         self.november20_congestion(next_minute=4)
@@ -758,17 +282,14 @@ class RetryTests(unittest.TestCase):
         self.assertIn("steps.critical.outputs.warm=='true'", warm)
         self.assertIn('G11_WARM_CONTINUATION_READY: ${{steps.predeadline-chain.outputs.ready}}', warm)
         chain = source[offsets[2]:].split('      - name:', 1)[0]
-        self.assertIn('warm_publication_orchestrator_v1.py chain', chain)
-        import warm_publication_orchestrator_v1 as publication
-        body = inspect.getsource(publication.chain)
-        self.assertGreater(body.index("output(ready='true')"), body.index('predeadline_dispatch_v1.py'))
+        self.assertGreater(chain.index("echo 'ready=true'"), chain.index('predeadline_dispatch_v1.py'))
         publish = source[offsets[-2]:].split('      - name:', 1)[0]
         self.assertIn("steps.publication-state-verified.outputs.ready=='true'", publish)
         self.assertIn("G11_WARM_PUBLICATION:", publish)
         followup = source[offsets[-1]:].split('      - name:', 1)[0]
         self.assertIn('if: always()&&!cancelled()&&', followup)
         self.assertIn("steps.publication-state-verified.outputs.ready=='true'", followup)
-        self.assertIn("steps.warm.outcome == 'success' && (steps.critical-retry.outcome == 'success' || steps.warm-publish.outcome == 'success')", source)
+        self.assertIn("steps.warm.outcome == 'success' && steps.critical-retry.outcome == 'success'", source)
 
     def test_warm_start_checks_receipt_preserves_first_cutoff_and_enforces_residual_budget(self):
         root = self.root
@@ -778,7 +299,7 @@ class RetryTests(unittest.TestCase):
             'CRITICAL_CHECKPOINT_STATUS':'PASS','LAST_CRITICAL_RUN_ID':'41','AUTHORITY_SHA256':'a'*64},
             'ACQUISITION':{'ACQUIRED':['a','b'], 'WARM_REMAINING':6}}
         (out / 'result.json').write_text(json.dumps(first))
-        self.seed_public_receipt(first)
+        (out / 'hot-delta-readback.json').write_text('{}')
         def complete(_command, *, env, **kwargs):
             self.assertEqual((env['G11_WARM_CAPTURE_REMAINING'], env['G11_URGENT_WARM_HANDOFF']), ('6','false'))
             second = dict(first, ACQUISITION={'ACQUIRED':['c','d']})
@@ -792,53 +313,6 @@ class RetryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'FIRST_RECEIPT_OR_BUDGET'):
                 retry.resume_warm()
             self.assertEqual(call.call_count, 1)
-
-    def test_warm_start_rejects_wrong_day_authority_or_unverified_public_readback(self):
-        out = self.root / '.relay-output'
-        out.mkdir()
-        first = {'OPERATIONAL_DATE_JST':'2026-11-27', 'CRITICAL':{'OPERATIONAL_DATE':'2026-11-27',
-            'CRITICAL_CHECKPOINT_STATUS':'PASS','LAST_CRITICAL_RUN_ID':'41','AUTHORITY_SHA256':'a'*64,
-            'RUNTIME_SOURCE_SHA':'d'*40},
-            'ACQUISITION':{'ACQUIRED':['a','b'], 'WARM_REMAINING':6}}
-        (out / 'result.json').write_text(json.dumps(first))
-        for field, value in [('operational_date_jst','2026-11-26'), ('authority_sha256','c'*64),
-                             ('runtime_source_sha','c'*40),
-                             ('site_get_sha256','c'*64), ('site_payload_sha256','c'*64),
-                             ('site_get_readback','PENDING'), ('http_success',False)]:
-            with self.subTest(field=field):
-                path = self.seed_public_receipt(first)
-                receipt = json.loads(path.read_bytes())
-                receipt[field] = value
-                path.write_text(json.dumps(receipt))
-                with patch.dict(os.environ, {'GITHUB_WORKSPACE':str(self.root), 'GITHUB_RUN_ID':'41'}), \
-                        patch('subprocess.run') as call:
-                    with self.assertRaisesRegex(ValueError, 'WARM_FIRST_PUBLIC_READBACK'):
-                        retry.resume_warm()
-                call.assert_not_called()
-                self.assertFalse((out/'first-critical-result.json').exists())
-                self.assertEqual(json.loads((out/'result.json').read_bytes()), first)
-
-        for section, field, value in [(None,'operational_date_jst','2026-11-26'),
-                (None,'stage','MORNING'), (None,'status','PENDING'),
-                ('source','run_id',40), ('source','github_sha','c'*40),
-                ('daily_runtime','authority_sha256','c'*64),
-                ('daily_runtime','runtime_source_sha','c'*40)]:
-            with self.subTest(section=section, field=field):
-                path = self.seed_public_receipt(first)
-                public = json.loads((out/'hot-delta-readback.json').read_bytes())
-                (public if section is None else public[section])[field] = value
-                raw = json.dumps(public).encode()
-                (out/'hot-delta-readback.json').write_bytes(raw)
-                # Even a matching old receipt/raw pair cannot authorize a
-                # different run, day, source or publication phase.
-                receipt = json.loads(path.read_bytes())
-                receipt['site_get_sha256'] = hashlib.sha256(raw).hexdigest()
-                path.write_text(json.dumps(receipt))
-                with patch.dict(os.environ, {'GITHUB_WORKSPACE':str(self.root), 'GITHUB_RUN_ID':'41'}), \
-                        patch('subprocess.run') as call:
-                    with self.assertRaisesRegex(ValueError, 'WARM_FIRST_PUBLIC_READBACK'):
-                        retry.resume_warm()
-                call.assert_not_called()
 
     def warm_congestion_replay(self, *, following_deadline=None):
         fixture = copy.deepcopy(WARM_HANDOFF_TIMING)
@@ -979,7 +453,7 @@ class RetryTests(unittest.TestCase):
             'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'LAST_CRITICAL_RUN_ID': '41', 'AUTHORITY_SHA256': 'a'*64},
             'ACQUISITION': {'ACQUIRED': ['a'], 'WARM_REMAINING': 7}}
         (out / 'result.json').write_text(json.dumps(first))
-        self.seed_public_receipt(first)
+        (out / 'hot-delta-readback.json').write_text('{}')
         def complete(_command, *, env, **kwargs):
             self.assertEqual((env['G11_WARM_CAPTURE_REMAINING'], env['G11_URGENT_WARM_HANDOFF']), ('7', 'true'))
             second = dict(first, ACQUISITION={'ACQUIRED': ['b', 'c', 'd', 'e'], 'WARM_REMAINING': 3})
@@ -998,9 +472,8 @@ class RetryTests(unittest.TestCase):
             'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'LAST_CRITICAL_RUN_ID': '41', 'AUTHORITY_SHA256': 'a'*64},
             'ACQUISITION': {'ACQUIRED': ['a'], 'WARM_REMAINING': 7}}
         (out / 'result.json').write_text(json.dumps(first))
-        self.seed_public_receipt(first)
-        for acquired, remaining in [(['b', 'c'], 6), ([], 7), (['b'], True), (['b'], -1),
-                                    (['a'], 0), (['b', 'b'], 0)]:
+        (out / 'hot-delta-readback.json').write_text('{}')
+        for acquired, remaining in [(['b', 'c'], 6), ([], 7), (['b'], True), (['b'], -1)]:
             with self.subTest(acquired=acquired, remaining=remaining):
                 def complete(_command, **kwargs):
                     second = dict(first, ACQUISITION={'ACQUIRED': acquired, 'WARM_REMAINING': remaining})
@@ -1018,7 +491,7 @@ class RetryTests(unittest.TestCase):
             'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'LAST_CRITICAL_RUN_ID': '41', 'AUTHORITY_SHA256': 'a'*64},
             'ACQUISITION': {'ACQUIRED': ['a'], 'WARM_REMAINING': 7}}
         (out / 'result.json').write_text(json.dumps(first))
-        self.seed_public_receipt(first)
+        (out / 'hot-delta-readback.json').write_text('{}')
         def complete(_command, *, env, **kwargs):
             self.assertEqual(env['G11_URGENT_WARM_HANDOFF'], 'false')
             second = dict(first, ACQUISITION={'ACQUIRED': ['b', 'c', 'd', 'e', 'f', 'g']})
@@ -1105,129 +578,6 @@ class RetryTests(unittest.TestCase):
         self.assertTrue(any(row['SOURCE_ID']==odds and row['REASON']=='PIPELINE_STOPPED'
                             for row in result['TASK_DEFERRED']))
         self.assertEqual(self.writes,[])
-
-    def test_short_recovery_window_defers_only_that_race_without_starving_later_inputs(self):
-        self.setup_paced_day()
-        self.now = datetime.fromisoformat('2026-11-27T11:26:13+09:00')
-        self.prior_start = self.now - timedelta(minutes=1)
-        first_key, later_key = '20261127-14-06', '20261127-18-07'
-        self.plan = []
-        for key, remaining in ((first_key, 40), (later_key, 300)):
-            cutoff = self.now + timedelta(seconds=remaining)
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                self.plan.append(dict(SOURCE_ID=kind.lower()+'-'+key, RACE_KEY=key, KIND=kind,
-                    URL='https://www.boatrace.jp/fixture/'+kind+'/'+key,
-                    DUE_AT_JST=(cutoff-timedelta(minutes=7)).isoformat(),
-                    MUST_FINISH_BEFORE_JST=cutoff.isoformat()))
-        considered, fetched = [], []
-        def fetch(sid, url, validator):
-            considered.append(sid)
-            if sid.endswith(first_key):
-                raise Deferred(self.now+timedelta(seconds=40), 'LIVE_RECOVERY_DEADLINE_TOO_CLOSE')
-            fetched.append(sid)
-            self.attempts.append((sid, self.now))
-            return {'CAPTURED_AT_JST': self.now.isoformat()}, validator(b'complete')
-        self.runner.client.fetch_validated_once = fetch
-        result = self.run_capture()
-        expected_later = [row['SOURCE_ID'] for row in self.plan if row['RACE_KEY'] == later_key]
-        self.assertEqual(result['ACQUIRED'], expected_later)
-        self.assertEqual(fetched, expected_later)
-        self.assertEqual({row['SOURCE_ID'] for row in result['TASK_DEFERRED']},
-                         {row['SOURCE_ID'] for row in self.plan if row['RACE_KEY'] == first_key})
-        self.assertTrue(all(row['REASON'] == 'LIVE_RECOVERY_DEADLINE_TOO_CLOSE'
-                            for row in result['TASK_DEFERRED']))
-        self.assertIsNone(result['DEFERRED'])
-        self.assertEqual(considered, [row['SOURCE_ID'] for row in self.plan])
-        self.assertTrue(all(seconds <= retry.DEGRADED_SPACING_SECONDS for seconds in self.sleeps))
-
-    def test_recovery_claim_deferrals_reach_existing_fallback_without_official_http(self):
-        # Replay the reviewed frozen collector and unchanged fallback selector.
-        # The recovery service is refused before any official request starts.
-        source_root = Path(os.environ.get('G11_RETRY_SOURCE_ROOT',
-            Path(__file__).resolve().parents[1] / '.g11-private'))
-        failover_path = source_root / 'g11/canonical/live_source_failover_v1.py'
-        tree = ast.parse(failover_path.read_text())
-        tree.body = [node for node in tree.body
-                     if not isinstance(node, ast.ImportFrom) or node.level == 0]
-        for reason in ('LIVE_RECOVERY_ADMISSION_REQUIRED', 'LIVE_RECOVERY_CLAIM_DEFERRED',
-                       'LIVE_RECOVERY_CLAIM_SPENT'):
-            with self.subTest(reason=reason):
-                self.attempts.clear(); self.sleeps.clear(); self.writes.clear()
-                self.setup_paced_day()
-                self.now = datetime.fromisoformat('2026-11-27T11:26:13+09:00')
-                self.prior_start = self.now - timedelta(minutes=1)
-                self.state['PAUSE_UNTIL'] = {'www.boatrace.jp':
-                    datetime.fromisoformat('2026-11-27T11:22:21+09:00')}
-                open_keys = {'20261127-14-06', '20261127-18-07'}
-                future, closed, excluded = ('20261127-13-04', '20261127-02-02', '20261127-11-04')
-                self.plan = []
-                for key, delta in [(key, 5) for key in sorted(open_keys)] + [
-                        (future, 9), (closed, -1), (excluded, 5)]:
-                    cutoff = self.now + timedelta(minutes=delta)
-                    for kind in ('BEFOREINFO', 'ODDS3T'):
-                        self.plan.append(dict(SOURCE_ID=kind.lower()+'-'+key,
-                            RACE_KEY=key, KIND=kind,
-                            URL='https://www.boatrace.jp/fixture/'+kind+'/'+key,
-                            DUE_AT_JST=(cutoff-timedelta(minutes=7)).isoformat(),
-                            MUST_FINISH_BEFORE_JST=cutoff.isoformat()))
-                self.runner._formal_prediction_scope = lambda *_a, **_k: (
-                    {}, open_keys | {future, closed}, [])
-                def load(stage, name):
-                    self.assertEqual((stage, name), ('morning', 'official-day-input'))
-                    return {'SNAPSHOT': {'PAYLOAD': {
-                        'OPERATIONAL_DATE_JST': '2026-11-27', 'PREDEADLINE_PLAN': self.plan,
-                        'SCOPE': {'EXPECTED_RACE_COUNT': len({r['RACE_KEY'] for r in self.plan})}}}}
-                self.runner.store.load_verified_snapshot = load
-                admission_calls = []
-                def denied(source_id, _url, _validator):
-                    admission_calls.append(source_id)
-                    raise Deferred(self.now+timedelta(seconds=60), reason)
-                self.runner.client.fetch_validated_once = denied
-                capture = retry._restricted_collector(self.original, None, None,
-                    early_capture=True, isolate_host=True)
-                result = capture(self.runner, max_requests=8, early_wait_seconds=0)
-                self.assertEqual(admission_calls, [self.plan[0]['SOURCE_ID']])
-                self.assertEqual(result['DEFERRED']['REASON'], reason)
-                self.assertEqual({row['RACE_KEY'] for row in result['TASK_DEFERRED']},
-                                 open_keys | {future})
-                self.assertTrue(all(row['REASON'] == reason for row in result['TASK_DEFERRED']))
-                self.assertFalse(self.writes); self.assertFalse(self.sleeps)
-
-                preview, market = Mock(return_value=[]), Mock(return_value=[])
-                namespace = dict(preview=types.SimpleNamespace(capture_missing=preview),
-                    markets=types.SimpleNamespace(capture_due=market),
-                    availability=types.SimpleNamespace(load_verified=lambda *_: None))
-                exec(compile(tree, str(failover_path), 'exec'), namespace)
-                fallback = namespace['capture'](self.runner, result)['LIVE_SOURCE_FAILOVER']
-                self.assertEqual(set(fallback['ELIGIBLE_BEFOREINFO']), open_keys)
-                self.assertEqual(set(fallback['ELIGIBLE_ODDS3T']), open_keys)
-                self.assertEqual({row['PRIMARY_SOURCE_ID'] for row in fallback['FAILED_INPUTS']},
-                    {kind+'-'+key for kind in ('beforeinfo', 'odds3t') for key in open_keys})
-                preview.assert_called_once_with(self.runner, race_keys=open_keys, allow_missing=True)
-                market.assert_called_once_with(self.runner, max_requests=1,
-                    race_keys=open_keys, allow_missing=True)
-                preview.reset_mock(); market.reset_mock()
-                self.state['STOPPED'] = True
-                self.assertEqual(namespace['capture'](self.runner, result)['LIVE_SOURCE_FAILOVER']['STATUS'],
-                                 'GLOBAL_STOPPED')
-                preview.assert_not_called(); market.assert_not_called()
-                self.state['STOPPED'] = False
-                missing_alone = {**result, 'TASK_DEFERRED': [], 'DEFERRED': None}
-                self.assertEqual(namespace['capture'](self.runner, missing_alone)['LIVE_SOURCE_FAILOVER']['STATUS'],
-                                 'NO_FAILED_OPEN_INPUTS')
-                preview.assert_not_called(); market.assert_not_called()
-
-    def test_unknown_recovery_deferral_keeps_original_global_failure_policy(self):
-        self.setup_paced_day()
-        self.prior_start = self.now - timedelta(minutes=1)
-        def denied(*_args):
-            raise Deferred(self.now+timedelta(seconds=60), 'LIVE_RECOVERY_UNKNOWN_POLICY')
-        self.runner.client.fetch_validated_once = denied
-        capture = retry._restricted_collector(self.original, None, None, isolate_host=True)
-        result = capture(self.runner, max_requests=8, early_wait_seconds=0)
-        self.assertEqual(result['DEFERRED']['REASON'], 'LIVE_RECOVERY_UNKNOWN_POLICY')
-        self.assertEqual(result['TASK_DEFERRED'], [])
-        self.assertFalse(self.writes); self.assertFalse(self.sleeps)
 
     def test_transient_empty_pair_retries_in_process_and_saves_before_cutoff(self):
         result = self.run_capture()
@@ -1416,64 +766,6 @@ class RetryTests(unittest.TestCase):
     def test_actual_source_identity_matches_reviewed_hash(self):
         self.assertIn(hashlib.sha256(inspect.getsource(self.original).encode()).hexdigest(), retry.COLLECTOR_SHAS)
         self.assertIn(retry.COLLECTOR_SHA, retry.COLLECTOR_SHAS)
-
-    def test_restricted_collector_preserves_verified_alternate_readback_before_skipping_primary(self):
-        if hashlib.sha256(inspect.getsource(self.original).encode()).hexdigest() != retry.ALTERNATE_COLLECTOR_SHA:
-            self.skipTest('retained collector predates shared alternate reuse')
-        roster = object()
-        for prefix in ('published-exhibition-', 'venue-market-'):
-            (self.root/'snapshots/predeadline'/f'{prefix}{KEY}.json').write_text('retained alternate')
-        self.responses = {task['SOURCE_ID']: ['complete'] for task in self.plan}
-        for corrupt in (False, True):
-            with self.subTest(corrupt=corrupt):
-                calls = []
-                def recheck(store, key, deadline, actual_roster):
-                    self.assertIs(store, self.runner.store)
-                    self.assertEqual(KEY, key)
-                    self.assertEqual(BASE+timedelta(minutes=5), deadline)
-                    self.assertIs(roster, actual_roster)
-                    calls.append(key)
-                    if corrupt:
-                        raise ValueError('RAW_READBACK_BINDING')
-                with patch.dict(self.original.__globals__, {
-                    'PUBLISHED_PREVIEW': types.SimpleNamespace(race_roster=lambda *_: roster, read_observation=recheck),
-                    'VENUE_MARKET': types.SimpleNamespace(recheck=recheck),
-                }):
-                    capture = retry._restricted_collector(self.original, None, None, early_capture=True)
-                    result = capture(self.runner, max_requests=2, early_wait_seconds=0)
-                self.assertEqual([KEY, KEY], calls)
-                self.assertEqual(2 if corrupt else 0, len(self.attempts))
-                self.assertEqual(2 if corrupt else 0, len(result['ACQUIRED']))
-                if not corrupt:
-                    self.assertEqual(['VERIFIED_ALTERNATE_ALREADY_SAVED']*2,
-                        [item['REASON'] for item in result['SKIPPED']])
-                    self.assertEqual([], self.writes)
-
-    def test_shared_input_collector_changes_only_the_exact_reviewed_readback_reuse_block(self):
-        source = inspect.getsource(self.original)
-        if hashlib.sha256(source.encode()).hexdigest() != retry.ALTERNATE_COLLECTOR_SHA:
-            self.skipTest('retained collector predates shared alternate reuse')
-        function = ast.parse(textwrap.dedent(source)).body[0]
-        matches = []
-        for node in ast.walk(function):
-            for _field, value in ast.iter_fields(node):
-                if not isinstance(value, list):
-                    continue
-                for index in range(len(value)-1):
-                    assignment = value[index]
-                    if (isinstance(assignment, ast.Assign)
-                            and any(isinstance(target, ast.Name) and target.id == 'alternate_name'
-                                    for target in assignment.targets)):
-                        matches.append((value, index))
-        self.assertEqual(1, len(matches))
-        statements, index = matches[0]
-        reuse = ast.Module(body=statements[index:index+2], type_ignores=[])
-        self.assertEqual('770a82d96a5d56d641056d0980d3ad1e86c90405f84df43c0ebaaeb6d718b6cf',
-            hashlib.sha256(ast.dump(reuse).encode()).hexdigest())
-        del statements[index:index+2]
-        # Exact run_due_predeadline AST from approved private 2b988a726cebe7c2923212bb97e44b6f2196cfcf.
-        self.assertEqual('cf39162ae8e25f04e1ac312ee2548e7b1ec085adc24d93cbfa4730cdc47a9f18',
-            hashlib.sha256(ast.dump(function).encode()).hexdigest())
 
     def test_unreviewed_source_is_not_compiled(self):
         with patch.object(retry, 'COLLECTOR_SHAS', frozenset({'0'*64})):

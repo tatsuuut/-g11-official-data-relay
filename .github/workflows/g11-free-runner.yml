@@ -26,11 +26,11 @@ on:
         required: false
         type: string
   schedule:
-    # MORNING runs from 06:20 JST. All cron times are UTC.
-    - cron: "20-55/5 21 * * *"
+    - cron: "15-55/5 17 * * *"
+    - cron: "*/5 18-21 * * *"
     - cron: "0-5/5 22 * * *"
     - cron: "*/5 23 * * *"
-    - cron: "0-55/5 0-11 * * *"
+    - cron: "*/5 0-11 * * *"
     - cron: "0-10/5 12 * * *"
 permissions:
   actions: write
@@ -40,36 +40,9 @@ concurrency:
   group: ${{((github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]')) || (github.event_name == 'workflow_dispatch' && (inputs.phase == 'dry-run' || inputs.phase == 'night-transport'))) && 'g11-free-official-data-validation' || 'g11-free-official-data-runner'}}
   cancel-in-progress: false
 jobs:
-  operational-day-scope:
-    if: >-
-      github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
-      inputs.phase != 'repair-20260928' && vars.G11_RELAY_ENABLED == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      skip: ${{steps.scope.outputs.skip}}
-    steps:
-      - name: Checkout public day eligibility policy
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Respect explicitly excluded day before private state restoration
-        id: scope
-        env:
-          G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
-          EVENT_NAME: ${{github.event_name}}
-          REQUESTED_PHASE: ${{inputs.phase}}
-          REQUESTED_DATE: ${{inputs.operational_date}}
-          COMMIT_MESSAGE: ${{github.event.head_commit.message}}
-          TZ: Asia/Tokyo
-        run: python3 scripts/excluded_operational_day_v1.py
   run-private-runtime:
-    needs: operational-day-scope
     name: ${{github.event_name == 'workflow_dispatch' && (inputs.phase == 'predeadline' || inputs.phase == 'night' || inputs.phase == 'night-transport') && format('LIVE-{0}-{1}', inputs.phase, inputs.operational_date) || 'runtime'}}
     if: >-
-      needs.operational-day-scope.outputs.skip == 'false' &&
       github.repository_id == '1367703708' &&
       github.ref == 'refs/heads/main' &&
       inputs.phase != 'repair-20260928' &&
@@ -89,7 +62,6 @@ jobs:
       G11_N13T: ${{inputs.phase == 'night-transport' && inputs.operational_date == '2026-10-13'}}
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUNBUFFERED: "1"
-      G11_EXHIBITION_INPUT_SOURCE: ${{ github.workspace }}/.g11-exhibition-input
       TZ: Asia/Tokyo
       G11_NIGHT_TRANSPORT_ONLY: ${{github.event_name == 'push' && contains(github.event.head_commit.message, '[night-transport-only]') && 'true' || 'false'}}
     steps:
@@ -134,11 +106,11 @@ jobs:
             if (( 10#${hhmm} < 200 )); then phase=night;
             elif (( 10#${hhmm} >= 215 && 10#${hhmm} < 800 )); then phase=morning; else
             case "${SCHEDULE_EXPRESSION}" in
-              "20-55/5 21 * * *"|"0-5/5 22 * * *"|"15-55/5 17 * * *"|"*/5 18-21 * * *")
+              "15-55/5 17 * * *"|"*/5 18-21 * * *"|"0-5/5 22 * * *")
                 phase="morning"
                 if (( 10#${hhmm} >= 800 && 10#${hhmm} < 2200 )); then phase=predeadline; fi
                 ;;
-              "*/5 23 * * *"|"*/5 0-11 * * *"|"0-55/5 0-11 * * *"|"0-10/5 12 * * *")
+              "*/5 23 * * *"|"*/5 0-11 * * *"|"0-10/5 12 * * *")
                 phase="predeadline"
                 ;;
               *)
@@ -195,7 +167,18 @@ jobs:
             test "${operational_date}" = "2026-10-13"
             phase="night"
           fi
-          python3 "${GITHUB_WORKSPACE:-.}/scripts/morning_start_v1.py" "${operational_date}" "${phase}" "$(date +%FT%T)"
+          python3 - "${operational_date}" "${phase}" <<'PY'
+          import datetime as dt
+          import re
+          import sys
+          if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sys.argv[1]) is None:
+              raise SystemExit("G11_RELAY_OPERATIONAL_DATE_FORMAT")
+          dt.date.fromisoformat(sys.argv[1])
+          if sys.argv[2] not in {"auto", "morning", "predeadline", "night", "dry-run", "same-day-rescue"}:
+              raise SystemExit("G11_RELAY_PHASE")
+          PY
+          printf 'operational_date=%s\nphase=%s\n' \
+            "${operational_date}" "${phase}" >> "${GITHUB_OUTPUT}"
       - name: Reject reused PREDEADLINE cache identity
         if: github.run_attempt != '1' && steps.scheduled.outputs.phase == 'predeadline'
         run: |
@@ -204,36 +187,17 @@ jobs:
       - name: Prepare optional standard gzip acceleration
         run: python3 -S scripts/encrypt_runtime_state_v1.py --prepare-gzip
       - name: Select newest same-day persisted checkpoint
-        if: steps.scheduled.outputs.phase=='predeadline'||steps.scheduled.outputs.phase=='night'||(steps.scheduled.outputs.phase=='morning'&&steps.scheduled.outputs.operational_date>='2026-11-28')
+        if: steps.scheduled.outputs.phase=='predeadline'||steps.scheduled.outputs.phase=='night'
         id: checkpoint-choice
         env:
           GH_TOKEN: ${{github.token}}
         run: python3 scripts/critical_saved_publication_v1.py --day '${{steps.scheduled.outputs.operational_date}}' --select-restore
-      - name: Restore the exact newer compact checkpoint
-        id: restore-compact
-        if: steps.checkpoint-choice.outputs.delta_key!=''
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{endsWith(steps.checkpoint-choice.outputs.delta_key,'-warm') && '.relay-output/warm-delta.tgz.gpg' || '.relay-output/early-delta.tgz.gpg'}}
-          key: ${{steps.checkpoint-choice.outputs.delta_key}}
-          fail-on-cache-miss: true
-      - name: Authenticate the compact recovery manifest
-        id: compact-recovery
-        if: steps.checkpoint-choice.outputs.delta_key!=''
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: >-
-          python3 -S scripts/compact_runtime_recovery_v1.py inspect-recovery
-          --day '${{steps.scheduled.outputs.operational_date}}'
-          --delta-key '${{steps.checkpoint-choice.outputs.delta_key}}'
-          --cache-hit '${{steps.restore-compact.outputs.cache-hit}}'
-          --full-key '${{steps.checkpoint-choice.outputs.cache_key}}'
       - name: Restore only encrypted runtime state
         id: restore-state
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: .relay-cache/state.tgz.gpg
-          key: ${{steps.compact-recovery.outputs.base_key || steps.checkpoint-choice.outputs.cache_key || format('g11-state-v4-{0}-{1}',steps.scheduled.outputs.operational_date,github.run_id)}}
+          key: ${{steps.checkpoint-choice.outputs.cache_key || format('g11-state-v4-{0}-{1}',steps.scheduled.outputs.operational_date,github.run_id)}}
           restore-keys: |
             g11-state-v4-published-${{steps.scheduled.outputs.operational_date}}-
             ${{steps.scheduled.outputs.operational_date != '2026-10-04' && format('g11-state-v3-{0}-', steps.scheduled.outputs.operational_date) || ''}}
@@ -241,9 +205,9 @@ jobs:
             ${{steps.scheduled.outputs.operational_date != '2026-10-04' && 'g11-state-v3-' || ''}}
       - name: Require the selected checkpoint to be restored exactly
         id: prewarm
-        if: steps.compact-recovery.outputs.base_key!=''||steps.checkpoint-choice.outputs.cache_key!=''
+        if: steps.checkpoint-choice.outputs.cache_key!=''
         env:
-          SELECTED_CHECKPOINT: ${{steps.compact-recovery.outputs.base_key || steps.checkpoint-choice.outputs.cache_key}}
+          SELECTED_CHECKPOINT: ${{steps.checkpoint-choice.outputs.cache_key}}
           RESTORED_CHECKPOINT: ${{steps.restore-state.outputs.cache-matched-key}}
           GH_TOKEN: ${{github.token}}
         run: python3 scripts/critical_saved_publication_v1.py --day '${{steps.scheduled.outputs.operational_date}}' --phase '${{steps.scheduled.outputs.phase}}' --prewarm
@@ -254,18 +218,61 @@ jobs:
       - name: Decrypt and validate restored state
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: >-
-          python3 -S scripts/compact_publication_checkpoint_v1.py restore
-          --day '${{steps.scheduled.outputs.operational_date}}'
-          --base-key '${{steps.restore-state.outputs.cache-matched-key}}'
-      - name: Replay the newest authenticated compact checkpoint
-        if: steps.checkpoint-choice.outputs.delta_key!=''
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: >-
-          python3 -S scripts/compact_runtime_recovery_v1.py replay
-          --day '${{steps.scheduled.outputs.operational_date}}'
-          --base-key '${{steps.restore-state.outputs.cache-matched-key}}'
+        run: |
+          set -euo pipefail
+          mkdir -p .relay-state
+          encrypted=".relay-cache/state.tgz.gpg"
+          if [ ! -f "${encrypted}" ]; then
+            exit 0
+          fi
+          archive="${RUNNER_TEMP}/g11-relay-state.tgz"
+          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+            --decrypt --output "${archive}" "${encrypted}"
+          exec 3<&-
+          python3 - "${archive}" "${{steps.scheduled.outputs.operational_date}}" <<'PY'
+          import json
+          import pathlib
+          import shutil
+          import sys
+          sys.path.insert(0, 'scripts')
+          from extract_runtime_state_v1 import extract_complete_state
+          archive = pathlib.Path(sys.argv[1])
+          operational_date = sys.argv[2]
+          state_root = pathlib.Path(".relay-state")
+          extract_complete_state(archive, state_root, inventory_path='.relay-output/base-inventory.json')
+          metadata_path = state_root / "relay-state.json"
+          if metadata_path.is_file():
+              metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+              if metadata.get("OPERATIONAL_DATE_JST") != operational_date:
+                  store = state_root / "store"
+                  for name in (
+                      "manifest.json", "scope.json", "responses", "rejected-responses",
+                      "snapshots", "ledger",
+                  ):
+                      target = store / name
+                      if target.is_dir():
+                          shutil.rmtree(target)
+                      elif target.exists():
+                          target.unlink()
+                  rescue = state_root / "rescue"
+                  if rescue.is_dir():
+                      shutil.rmtree(rescue)
+                  elif rescue.exists():
+                      rescue.unlink()
+                  metadata = {
+                      "SCHEMA": "G11_PRIVATE_PUBLIC_RELAY_STATE_V1",
+                      "OPERATIONAL_DATE_JST": operational_date,
+                      "MORNING_COMPLETE": False,
+                      "LAST_PHASE": None,
+                      "LAST_STORE_SHA256": None,
+                      "LAST_PUBLISHED_FEED_SHA256": None,
+                  }
+                  metadata_path.write_text(
+                      json.dumps(metadata, sort_keys=True, separators=(",", ":")) + "\n",
+                      encoding="utf-8",
+                  )
+          PY
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         if: steps.scheduled.outputs.phase=='night'&&steps.scheduled.outputs.operational_date=='2026-10-16'
         with:
@@ -284,10 +291,6 @@ jobs:
       - name: Select verified morning recovery
         id: due
         run: python3 scripts/daily_runtime_bootstrap_v1.py route --state-root .relay-state --operational-date "${{steps.scheduled.outputs.operational_date}}" --phase "${{steps.scheduled.outputs.phase}}"
-      - name: Protect accepted MORNING authority before any new freeze
-        id: morning-guard
-        if: steps.due.outputs.phase=='morning'&&steps.due.outputs.operational_date>='2026-11-28'
-        run: python3 scripts/daily_runtime_bootstrap_v1.py guard-morning --state-root .relay-state --operational-date '${{steps.due.outputs.operational_date}}' --phase '${{steps.due.outputs.phase}}'
       - name: Restore frozen daily source
         id: authority
         run: |
@@ -342,61 +345,6 @@ jobs:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
         with:
           operational-date: ${{steps.due.outputs.operational_date}}
-      - name: Checkout reviewed same-day exhibition input adapter source
-        if: (steps.due.outputs.phase=='predeadline'||steps.due.outputs.phase=='night')&&steps.due.outputs.operational_date=='2026-11-27'&&steps.authority.outputs.frozen=='true'&&steps.source.outputs.source_sha=='6797fa3205f62e0f969b0d76b5612aeb556802fe'
-        continue-on-error: true
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: ${{ env.G11_PRIVATE_REPOSITORY }}
-          ref: 614905a4001d6f4392ece21f49a30b3b4991581c
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
-          path: .g11-exhibition-input
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            .github/workflows/g11-predeadline-critical-path-ci.yml
-            docs/EXHIBITION_THIRD_SOURCE_20261127.md
-            docs/P3_ORIGINAL_INPUT_RUNTIME_PROTOCOL_20261114.json
-            g11/canonical/boatcast_preview_v1.py
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_metadata.json
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_str3.txt
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_stt.txt
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_sui.txt
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_tkz.txt
-            g11/canonical/fixtures/fun_original_20261126_20_12.html
-            g11/canonical/fixtures/fun_original_20261126_20_12.json
-            g11/canonical/fun_original_display_v1.py
-            g11/canonical/official_pipeline.py
-            g11/canonical/published_preview_v1.py
-            g11/canonical/shared_original_display_v1.py
-            g11/canonical/test_boatcast_preview_admission_v1.py
-            g11/canonical/test_boatcast_preview_v1.py
-            g11/canonical/test_exhibition_third_routing_v1.py
-            g11/canonical/test_fun_original_display_v1.py
-            g11/canonical/test_p3_boatcast_preview_transport_v1.py
-            g11/canonical/test_shared_original_display_v1.py
-            g11/growth_p3/v1_1/current_runtime_v1.py
-            g11/growth_p3/v1_1/test_official_display_tickets_v1.py
-            g11/growth_p3/v1_1/true_only_models_v2.py
-            g11/relay/test_verified_venue_live_v1.py
-            g11/relay/verified_venue_live_v1.py
-            g11/wild_pack/v1/runtime_orchestrator_v1.py
-            g11/wild_pack/v1/test_runtime_orchestrator_v1.py
-            p3/formal_input_admission/v1/audit/formal_input_admission_static_auditor_v1.py
-            p3/formal_input_admission/v1/design/FORMAL_INPUT_ADMISSION_GATE_DESIGN_V1.json
-            p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_EVIDENCE_V1.json
-            p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-            p3/formal_input_admission/v1/src/formal_input_admission_gate_v1.py
-            p3/formal_invocation_adapter/v1/audit/formal_p3_invocation_adapter_static_auditor_v1.py
-            p3/formal_invocation_adapter/v1/design/FORMAL_P3_INVOCATION_ADAPTER_DESIGN_V1.json
-            p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_EVIDENCE_V1.json
-            p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-            p3/formal_invocation_adapter/v1/src/formal_p3_invocation_adapter_v1.py
-            tests/test_exhibition_third_source_authority_v1.py
-            tests/test_exhibition_third_source_scope_v1.py
-            tools/verify_exhibition_third_source_scope_v1.py
-            tools/verify_p3_original_input_runtime_patch_v1.py
       - name: Capture and lock dependency-free PREDEADLINE critical lane
         if: steps.due.outputs.phase=='predeadline'
         id: critical
@@ -416,16 +364,20 @@ jobs:
             --operational-date "${{steps.due.outputs.operational_date}}" \
             --run-id "${GITHUB_RUN_ID}" \
             --result "${GITHUB_WORKSPACE}/.relay-output/result.json"
-          python3 -S ../scripts/predeadline_capture_diagnostics_v1.py \
-            --result "${GITHUB_WORKSPACE}/.relay-output/result.json" \
-            --day "${{steps.due.outputs.operational_date}}"
       - name: Encrypt critical state before optional work
         if: steps.due.outputs.phase=='predeadline'&&steps.critical.outcome=='success'&&steps.critical.outputs.rescue!='true'
         id: critical-encrypt
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
           G11_DELTA_BASE_KEY: ${{steps.restore-state.outputs.cache-matched-key}}
-        run: python3 -S scripts/warm_publication_orchestrator_v1.py critical-encrypt
+        run: |
+          set -euo pipefail
+          jq -e '.CRITICAL.CRITICAL_CHECKPOINT_STATUS == "PASS"' .relay-output/result.json >/dev/null
+          mkdir -p .relay-cache
+          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state --output .relay-cache/state.tgz.gpg --delta-base-key "${G11_DELTA_BASE_KEY}" --delta-only
+          exec 3<&-
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
       - name: Save early encrypted critical checkpoint
         if: steps.critical-encrypt.outputs.ready=='true'
         id: critical-save
@@ -436,7 +388,6 @@ jobs:
           cache-key: g11-state-v4-critical-${{steps.due.outputs.operational_date}}-${{github.run_id}}
           wild4-day: ${{steps.due.outputs.operational_date}}
           encrypt-full: 'true'
-          allow-compact: ${{steps.authority.outputs.frozen=='true'&&steps.research-isolation.outputs.active=='true'&&steps.due.outputs.phase=='predeadline'}}
           encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
           prewarm: ${{steps.prewarm.outputs.status}}
       - name: Handoff saved early inputs to WILD4
@@ -459,14 +410,6 @@ jobs:
         env:
           CRITICAL_CHECKPOINT_VERIFIED: ${{steps.critical-save.outputs.ready}}
         run: flock .relay-output/critical-prepared.lock python3 -S scripts/critical_saved_publication_v1.py --use-prepared --day '${{steps.due.outputs.operational_date}}'
-      - name: Prepare WILD4 for the verified warm capture
-        id: warm-start
-        if: steps.critical.outputs.warm=='true'&&steps.critical-publish.outcome=='success'&&steps.critical-save.outputs.full-ready!='true'&&steps.research-isolation.outputs.active=='true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{github.token}}
-        run: python3 -S scripts/warm_publication_orchestrator_v1.py start --day '${{steps.due.outputs.operational_date}}' --base-key '${{steps.restore-state.outputs.cache-matched-key}}'
-
       - name: Keep the predeadline relay alive between delayed cron starts
         id: predeadline-chain
         continue-on-error: true
@@ -474,7 +417,35 @@ jobs:
         env:
           GH_TOKEN: ${{github.token}}
           OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
-        run: python3 -S scripts/warm_publication_orchestrator_v1.py chain
+        run: |
+          set -euo pipefail
+          heartbeat="$(python3 scripts/dynamic_last_race_heartbeat.py \
+            --result .relay-output/result.json --operational-date "${OPERATIONAL_DATE}")"
+          if [ "${heartbeat}" = HANDOFF ]; then
+            echo 'G11_PREDEADLINE_CHAIN=NIGHT_HANDOFF'
+            exit 0
+          fi
+          if [ "${heartbeat}" = RESCUE_HANDOFF ]; then
+            echo 'G11_PREDEADLINE_CHAIN=RESCUE_NIGHT_HANDOFF'
+            exit 0
+          fi
+          if [ "${heartbeat}" != CONTINUE ] && [ "${heartbeat}" != CHECK_HANDOFF ]; then
+            echo "G11_PREDEADLINE_CHAIN=${heartbeat}"
+            exit 0
+          fi
+          sleep "$(python3 scripts/critical_saved_publication_v1.py --day "${OPERATIONAL_DATE}" --continuation-delay)"
+          heartbeat="$(python3 scripts/dynamic_last_race_heartbeat.py \
+            --result .relay-output/result.json --operational-date "${OPERATIONAL_DATE}")"
+          if [ "${heartbeat}" = RESCUE_HANDOFF ]; then
+            echo 'G11_PREDEADLINE_CHAIN=RESCUE_NIGHT_HANDOFF'
+            exit 0
+          fi
+          if [ "${heartbeat}" != CONTINUE ] && [ "${heartbeat}" != CHECK_HANDOFF ]; then
+            echo "G11_PREDEADLINE_CHAIN=${heartbeat}"
+            exit 0
+          fi
+          python3 scripts/predeadline_dispatch_v1.py --day "${OPERATIONAL_DATE}" --mode continuation
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
 
       - name: Resume remaining capture slots after the urgent public readback
         id: warm
@@ -483,35 +454,6 @@ jobs:
         env:
           G11_WARM_CONTINUATION_READY: ${{steps.predeadline-chain.outputs.ready}}
         run: python3 -S scripts/predeadline_content_retry_v1.py
-
-      - name: Prepare the cumulative warm checkpoint
-        id: warm-encrypt
-        if: steps.warm.outcome=='success'&&steps.warm-start.outputs.ready=='true'
-        continue-on-error: true
-        env:
-          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-        run: flock .relay-output/critical-prepared.lock python3 -S scripts/warm_publication_orchestrator_v1.py prepare
-      - name: Save and verify the warm checkpoint before full backup
-        id: warm-save
-        if: steps.warm-encrypt.outputs.ready=='true'
-        continue-on-error: true
-        uses: ./.github/actions/g11-publication-checkpoint
-        env:
-          GH_TOKEN: ${{github.token}}
-        with:
-          cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
-          capture-stage: warm
-          wild4-day: ${{steps.due.outputs.operational_date}}
-          allow-compact: 'true'
-          encryption-secret: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-          prewarm: ${{steps.warm-start.outputs.status}}
-      - name: Publish the verified warm LOCKs before full backup
-        id: warm-publish
-        if: steps.warm-save.outputs.ready=='true'
-        continue-on-error: true
-        env:
-          CRITICAL_CHECKPOINT_VERIFIED: ${{steps.warm-save.outputs.ready}}
-        run: flock .relay-output/critical-prepared.lock python3 -S scripts/warm_publication_orchestrator_v1.py publish
 
       - name: Checkout hash-locked research runtime
         if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.rescue_bootstrap=='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen!='true'
@@ -965,11 +907,6 @@ jobs:
               "WILD_BET_ELIGIBLE_RACES": bet_status["BET_ELIGIBLE_RACES"],
           }, sort_keys=True))
           PY
-      - name: Read sealed M1 NIGHT
-        if: steps.runtime.outcome=='success'&&steps.due.outputs.phase=='night'&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen=='true'
-        continue-on-error: true
-        working-directory: .g11-private
-        run: PYTHONPATH=. python3 -B ../scripts/verify_m1_night_readback_v1.py --state-root ../.relay-state --day '${{steps.due.outputs.operational_date}}'
       - name: P3 research source
         if: steps.research-isolation.outputs.active!='true'&&steps.research-night.outputs.waiting!='true'&&((steps.runtime.outcome=='success'&&hashFiles('.relay-output/feed.json')!='')||(steps.fast-lane.outputs.enabled=='true'&&steps.critical-save.outputs.ready=='true'))&&steps.due.outputs.phase!='dry-run'&&env.G11_R13!='true'&&!contains('2026-10-16,2026-10-18',steps.due.outputs.operational_date)
         id: deme-source
@@ -1012,7 +949,7 @@ jobs:
           timeout 90 python3 scripts/saved_deme_recovery_v1.py --day '${{steps.due.outputs.operational_date}}' \
             --state-root .relay-state --source-root .g11-deme-research --feed .relay-output/feed.json
       - name: Encrypt changed state before persistence
-        if: always()&&(steps.due.outputs.phase!='morning'||steps.due.outputs.operational_date<'2026-11-28'||steps.morning-guard.outcome=='success')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.due.outputs.phase!='dry-run'&&steps.research-night.outputs.waiting!='true'
+        if: always()&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.due.outputs.phase!='dry-run'&&steps.research-night.outputs.waiting!='true'
         id: encrypt-state
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
@@ -1022,20 +959,14 @@ jobs:
             echo 'ready=false' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          eligible=true
-          if [[ '${{steps.due.outputs.operational_date}}' > '2026-11-26' ]] && ! python3 scripts/checkpoint_authority_eligibility_v1.py --state-root .relay-state --day '${{steps.due.outputs.operational_date}}'; then
-            eligible=false
-            echo 'G11_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
-          fi
-          python3 scripts/compact_publication_checkpoint_v1.py full --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.fast-lane.outputs.enabled=='true'&&steps.research-isolation.outputs.active=='true'}}'
-          echo "ready=${eligible}" >> "${GITHUB_OUTPUT}"
-          if [ "${eligible}" != true ]; then echo 'quarantined=true' >> "${GITHUB_OUTPUT}"; fi
-      - name: Preserve unverified encrypted state outside runtime restore lanes
-        if: always() && steps.encrypt-state.outputs.quarantined == 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: .relay-cache/state.tgz.gpg
-          key: g11-failure-evidence-v1-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}
+          mkdir -p .relay-cache
+          encrypted=".relay-cache/state.tgz.gpg"
+          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
+            --output "${encrypted}"
+          exec 3<&-
+          test -s "${encrypted}"
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
       - name: Save only encrypted runtime state
         if: >-
           always() && steps.encrypt-state.outputs.ready == 'true' &&
@@ -1115,17 +1046,17 @@ jobs:
         uses: ./.github/actions/g11-publication-checkpoint
         with:
           cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
-          warm-day: ${{steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'&&steps.due.outputs.operational_date||''}}
+          warm-day: ${{steps.warm.outcome=='success'&&steps.due.outputs.operational_date||''}}
       - name: Retry saved publication after an early delivery failure
         id: critical-retry
-        if: steps.fast-lane.outputs.enabled=='true'&&(steps.critical-publish.outcome=='failure'||(steps.warm.outcome=='success'&&steps.warm-publish.outcome!='success'))&&steps.publication-state-verified.outputs.ready=='true'
+        if: steps.fast-lane.outputs.enabled=='true'&&(steps.critical-publish.outcome=='failure'||steps.warm.outcome=='success')&&steps.publication-state-verified.outputs.ready=='true'
         env:
           CRITICAL_CHECKPOINT_VERIFIED: ${{steps.publication-state-verified.outputs.ready}}
           G11_WARM_PUBLICATION: ${{steps.warm.outcome=='success'}}
         run: flock .relay-output/critical-prepared.lock python3 -S scripts/critical_saved_publication_v1.py --use-prepared --day '${{steps.due.outputs.operational_date}}'
       - name: Handoff additional timely odds after verified state save
         id: wild4-followup
-        if: always()&&!cancelled()&&steps.warm.outcome!='failure'&&steps.due.outputs.phase=='predeadline'&&(steps.runtime.outcome=='success'||steps.fast-lane.outputs.enabled=='true')&&steps.publication-state-verified.outputs.ready=='true'&&steps.critical.outputs.rescue!='true'&&steps.authority.outputs.rescue_bootstrap!='true'&&(steps.warm-save.outputs.ready!='true'||steps.warm-save.outputs.wild4-attempted!='true')
+        if: always()&&!cancelled()&&steps.warm.outcome!='failure'&&steps.due.outputs.phase=='predeadline'&&(steps.runtime.outcome=='success'||steps.fast-lane.outputs.enabled=='true')&&steps.publication-state-verified.outputs.ready=='true'&&steps.critical.outputs.rescue!='true'&&steps.authority.outputs.rescue_bootstrap!='true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{github.token}}
@@ -1650,7 +1581,7 @@ jobs:
           jq -e 'if .SNAPSHOT_CLASS=="TODAY_ONLY_RESCUE_PREDEADLINE" then all(.races[];(.today_rescue|type)=="object") else true end' "${FEED}" >/dev/null
           echo "G11_TRANSPORT_THREE_ENGINE=$(jq -c '{capability:.capabilities.three_engine_comparison,summary:(.three_engine_comparison|type),first:(.races[0] | {key,three_engine_classification,three_engine_score}),missing:([.races[] | select((.three_engine_score|type)!="object" or .three_engine_classification==null)]|length)}' "${FEED}")"
           if [ "${RELAY_PHASE}" = "morning" ]; then
-            python3 scripts/p3_comment_transport.py --morning-base "${FEED}"
+            python3 scripts/hot_delta_transport_v1.py --morning-base "${FEED}"
           fi
           feed_sha="$(sha256sum "${FEED}" | cut -d' ' -f1)"
           printf 'verified_feed_bytes=%s\n' "$(wc -c < "${FEED}")"
@@ -1669,7 +1600,7 @@ jobs:
             exit 0
           fi
           if [ "${RELAY_PHASE}" != "morning" ] && [ -s .relay-output/stored-feed.json ]; then
-            G11_SYNC_OIDC="${token}" python3 scripts/p3_comment_transport.py "${FEED}" "${G11_APP_ORIGIN}"
+            G11_SYNC_OIDC="${token}" python3 scripts/hot_delta_transport_v1.py "${FEED}" "${G11_APP_ORIGIN}"
             exit 0
           fi
           http_status="$(curl --silent --show-error \
@@ -1903,8 +1834,8 @@ jobs:
           fi
       - name: Persist delivery receipts
         if: >-
-          always() && !cancelled() && (steps.due.outputs.phase != 'morning' || steps.due.outputs.operational_date < '2026-11-28' || steps.morning-guard.outcome == 'success') && steps.due.outputs.phase != 'dry-run' && steps.research-night.outputs.waiting!='true' &&
-          (steps.due.outputs.phase != 'predeadline' || steps.publish.outcome == 'success' || steps.deme-live.outcome == 'success' || (steps.warm.outcome == 'success' && (steps.critical-retry.outcome == 'success' || steps.warm-publish.outcome == 'success')))
+          always() && !cancelled() && steps.due.outputs.phase != 'dry-run' && steps.research-night.outputs.waiting!='true' &&
+          (steps.due.outputs.phase != 'predeadline' || steps.publish.outcome == 'success' || steps.deme-live.outcome == 'success' || (steps.warm.outcome == 'success' && steps.critical-retry.outcome == 'success'))
         id: delivery-state
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
@@ -1914,12 +1845,12 @@ jobs:
             echo 'ready=false' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          if [[ '${{steps.due.outputs.operational_date}}' > '2026-11-26' ]] && ! python3 scripts/checkpoint_authority_eligibility_v1.py --state-root .relay-state --day '${{steps.due.outputs.operational_date}}'; then
-            echo 'ready=false' >> "${GITHUB_OUTPUT}"
-            echo 'G11_DELIVERY_CHECKPOINT_PROMOTION=WITHHELD_AUTHORITY_UNVERIFIED'
-            exit 0
-          fi
-          python3 scripts/compact_publication_checkpoint_v1.py delivery --day '${{steps.due.outputs.operational_date}}' --reuse '${{steps.publication-state-verified.outputs.full-ready=='true'&&steps.critical-retry.outcome=='skipped'&&steps.publish.outcome=='skipped'&&steps.deme-live.outcome=='skipped'}}'
+          mkdir -p .relay-cache
+          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
+            --output .relay-cache/state-delivery.tgz.gpg
+          exec 3<&-
+          cp .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
           [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
       - name: Save state

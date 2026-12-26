@@ -1,6 +1,5 @@
 """Run the production shell resolver against delayed cron and day boundaries."""
 import os
-import ast
 import re
 from pathlib import Path
 import subprocess
@@ -11,8 +10,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/g11-free-runner.yml"
-MORNING_CRONS = ("20-55/5 21 * * *", "15-55/5 17 * * *", "*/5 18-21 * * *", "0-5/5 22 * * *")
-DAY_CRONS = ("*/5 23 * * *", "*/5 0-11 * * *", "0-55/5 0-11 * * *", "0-10/5 12 * * *")
+MORNING_CRONS = ("15-55/5 17 * * *", "*/5 18-21 * * *", "0-5/5 22 * * *")
+DAY_CRONS = ("*/5 23 * * *", "*/5 0-11 * * *", "0-10/5 12 * * *")
 
 
 def production_resolver():
@@ -42,8 +41,7 @@ class ScheduledPhaseRoutingTests(unittest.TestCase):
                 elif len(arguments) != 1:
                     raise SystemExit("unexpected date arguments")
                 requested = arguments[-1]
-                formats = {"+%H": "%H", "+%M": "%M", "+%H%M": "%H%M", "+%F": "%Y-%m-%d",
-                           "+%FT%T": "%Y-%m-%dT%H:%M:%S"}
+                formats = {"+%H": "%H", "+%M": "%M", "+%H%M": "%H%M", "+%F": "%Y-%m-%d"}
                 if requested not in formats:
                     raise SystemExit("unexpected date format")
                 print(current.strftime(formats[requested]))
@@ -52,7 +50,6 @@ class ScheduledPhaseRoutingTests(unittest.TestCase):
             output = root / "outputs"
             environment = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                 TZ="Asia/Tokyo", G11_TEST_NOW=at, GITHUB_OUTPUT=str(output),
-                GITHUB_WORKSPACE=str(ROOT),
                 EVENT_NAME=event, SCHEDULE_EXPRESSION=cron, REQUESTED_PHASE=phase,
                 REQUESTED_DATE=day, COMMIT_MESSAGE=commit)
             result = subprocess.run(["bash", "-e", "-o", "pipefail"],
@@ -73,34 +70,6 @@ class ScheduledPhaseRoutingTests(unittest.TestCase):
         for cron in MORNING_CRONS:
             with self.subTest(cron=cron):
                 self.assert_route("2026-11-01T09:45:00+09:00", "predeadline", cron=cron)
-
-    def test_new_morning_window_and_saved_checkpoint_selection(self):
-        for clock in ("06:20:00", "06:59:59", "07:09:00"):
-            for event, phase in (("schedule", ""), ("workflow_dispatch", "auto"),
-                                 ("workflow_dispatch", "morning")):
-                with self.subTest(clock=clock, event=event, phase=phase):
-                    self.assert_route("2026-12-04T" + clock + "+09:00", "morning", "2026-12-04",
-                                      event=event, phase=phase)
-        for options in ({"event": "schedule"},
-                        {"event": "workflow_dispatch", "phase": "auto"},
-                        {"event": "workflow_dispatch", "phase": "morning"},
-                        {"event": "push", "commit": "[morning-current]"}):
-            self.resolve("2026-12-04T06:19:59+09:00", succeeds=False, **options)
-        self.assert_route("2026-12-04T01:59:00+09:00", "night", "2026-12-03")
-        self.assert_route("2026-12-04T08:00:00+09:00", "predeadline", "2026-12-04")
-        crons = re.findall(r'^    - cron: "(.+)"$', WORKFLOW.read_text(), re.MULTILINE)
-        self.assertIn("20-55/5 21 * * *", crons)
-        self.assertNotIn("15-55/5 17 * * *", crons)
-        self.assertNotIn("*/5 18-21 * * *", crons)
-
-    def test_schedule_only_validation_push_cannot_start_live_operations(self):
-        self.assert_route("2026-12-03T10:00:00+09:00", "dry-run", "2026-12-03",
-                          event="push", commit="[daily-runtime-freeze] schedule only")
-        watchdog = (WORKFLOW.parent / "g11-predeadline-critical-watchdog.yml").read_text()
-        inspect = watchdog.split("  inspect:", 1)[1].split("    concurrency:", 1)[0]
-        arm = watchdog.split("  arm-first-race:", 1)[1].split("    concurrency:", 1)[0]
-        self.assertIn("!(github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]'))", inspect)
-        self.assertIn("!(github.event.workflow_run.event == 'push' && contains(github.event.workflow_run.head_commit.message, '[daily-runtime-freeze]'))", arm)
 
     def test_current_morning_window_wins_over_every_recognized_cron(self):
         for clock in ("02:15:00", "07:59:59"):
@@ -180,24 +149,8 @@ class ScheduledPhaseRoutingTests(unittest.TestCase):
                 if mode == "bootstrap":
                     self.assertIn("run: bash scripts/bootstrap_after_morning.sh", step)
                     step += (WORKFLOW.parents[2] / "scripts/bootstrap_after_morning.sh").read_text()
-                    self.assertIn('python3 scripts/predeadline_dispatch_v1.py',step)
-                    self.assertIn('--mode '+mode,step)
-                else:
-                    self.assertIn('scripts/warm_publication_orchestrator_v1.py chain', step)
-                    source = (ROOT / 'scripts/warm_publication_orchestrator_v1.py').read_text()
-                    chain = next(node for node in ast.parse(source).body
-                                 if isinstance(node, ast.FunctionDef) and node.name == 'chain')
-                    dispatch = next(node for node in ast.walk(chain)
-                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and isinstance(node.func.value, ast.Name) and node.func.value.id == 'subprocess'
-                        and node.func.attr == 'run')
-                    argv = dispatch.args[0].elts
-                    self.assertEqual([ast.literal_eval(argv[i]) for i in (1, 2, 4, 5)],
-                                     ['scripts/predeadline_dispatch_v1.py', '--day', '--mode', mode])
-                    self.assertEqual(argv[3].id, 'day')
-                    self.assertTrue(any(item.arg == 'check' and ast.literal_eval(item.value) is True
-                                        for item in dispatch.keywords))
-                    step += ast.get_source_segment(source, chain)
+                self.assertIn('python3 scripts/predeadline_dispatch_v1.py',step)
+                self.assertIn('--mode '+mode,step)
                 self.assertNotIn('-X POST',step)
 
     def test_live_rerun_cannot_reuse_runtime_cache_identity(self):

@@ -26,7 +26,7 @@ SAVED_PROJECTOR_SHA = 'ce17fedac3770fe73f8059ceeb0a833c0bfdbc0b4d67902ebd4994ccd
 
 
 def newest_checkpoint_key(day, caches):
-    """Use target order for compact recovery, retaining legacy creation order."""
+    """Use creation order, never access order, across the two saved lanes."""
     import re
     datetime.strptime(day, '%Y-%m-%d')
     pattern = re.compile(r'g11-state-v4-(?:critical|published)-' + re.escape(day) + r'-[0-9]+(?:-[0-9]+-checkpoint)?$')
@@ -35,9 +35,6 @@ def newest_checkpoint_key(day, caches):
                   and pattern.fullmatch(str(row.get('key', '')))]
     if not candidates:
         return ''
-    from compact_runtime_recovery_v1 import EFFECTIVE_FROM, cache_order
-    if day >= EFFECTIVE_FROM:
-        return max(candidates, key=cache_order)['key']
     return max(candidates, key=lambda row: (datetime.fromisoformat(
         row['created_at'].replace('Z', '+00:00')), row['id']))['key']
 
@@ -53,22 +50,9 @@ def select_restore(day):
         response = subprocess.run(['gh', 'api', url], check=True, capture_output=True, text=True)
         caches.extend(json.loads(response.stdout)['actions_caches'])
     key = newest_checkpoint_key(day, caches)
-    from compact_runtime_recovery_v1 import EFFECTIVE_FROM, choose_delta_key
-    delta = ''
-    if day >= EFFECTIVE_FROM:
-        url = (f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/caches?"
-               f"key=g11-state-v4-delta-{day}-&ref=refs%2Fheads%2Fmain"
-               '&per_page=100&sort=created_at&direction=desc')
-        response = subprocess.run(['gh', 'api', url], check=True, capture_output=True, text=True)
-        caches.extend(json.loads(response.stdout)['actions_caches'])
-        delta = choose_delta_key(day, caches, key)
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         output.write('cache_key=' + key + '\n')
-        if day >= EFFECTIVE_FROM:
-            output.write('delta_key=' + delta + '\n')
     print('G11_RESTORE_NEWEST_CHECKPOINT=' + (key or 'NO_SAME_DAY_CHECKPOINT'))
-    if delta:
-        print('G11_RESTORE_NEWER_COMPACT=' + delta)
 
 
 def require(ok, code):
@@ -374,8 +358,7 @@ def project_saved(state, day, run_id, source, output, *, authority_module=None,
     # Reopen saved receipts under the same reviewed admission window used to
     # capture them. Unknown source versions keep their original fail-closed
     # gates; source bytes, MORNING plans, LOCKs and cutoffs remain unchanged.
-    from isolated_research_runner_v1 import saved_exhibition_input_scope
-    with saved_exhibition_input_scope(state, day), official_input_compatibility(), receipt_window, isolate_optional_display(relay):
+    with official_input_compatibility(), receipt_window, isolate_optional_display(relay):
         morning = relay._morning_projection(store)
         publication = publisher.load_locked_publication(store, morning, now)
         require(publication.get('READ_ONLY') is True, 'EARLY_PUBLICATION_READ_ONLY_REQUIRED')
@@ -484,13 +467,7 @@ def main():
     require(os.environ.get('CRITICAL_CHECKPOINT_VERIFIED') == 'true',
             'EARLY_PUBLICATION_PERSISTENCE_REQUIRED')
     from predeadline_input_health_v1 import publish_pause_if_observed
-    try:
-        publish_saved_locks(root, args, output)
-    finally:
-        publish_pause_if_observed(root, args.day)
-
-
-def publish_saved_locks(root, args, output):
+    publish_pause_if_observed(root, args.day)
     ready = args.use_prepared and use_prepared_feed(root, args.day, output)
     if not ready:
         ready = project_saved(root / '.relay-state', args.day, os.environ['GITHUB_RUN_ID'],

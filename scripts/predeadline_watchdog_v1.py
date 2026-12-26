@@ -11,7 +11,6 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from pathlib import Path
-from morning_start_v1 import EFFECTIVE_DATE, MORNING_START, before_morning_start
 
 JST = timezone(timedelta(hours=9))
 MAX_AGE = timedelta(minutes=6)
@@ -47,13 +46,6 @@ def runner_retry_decision(run: dict, jobs: list[dict], annotations: list[dict],
     if run["path"].endswith("g11-free-runner.yml"):
         if not (2 <= created.hour < 8 and 2 <= now.hour < 8) or (now.hour == 7 and now.minute >= 45):
             return "MORNING_WINDOW_CLOSED"
-        # Early explicit NIGHT work may still be settling the previous day.
-        # Scheduled runs are routed by the wall clock and could start MORNING.
-        explicit_other_phase = run.get("event") == "workflow_dispatch" and str(
-            run.get("display_title", "")).startswith(("LIVE-night-", "LIVE-predeadline-",
-                "LIVE-dry-run-", "LIVE-same-day-rescue-", "LIVE-repair-"))
-        if not explicit_other_phase and (before_morning_start(created) or before_morning_start(now)):
-            return "MORNING_WINDOW_CLOSED"
     return "RETRY_ALLOCATION"
 
 
@@ -69,155 +61,6 @@ def _post(url: str, token: str, payload: dict | None = None) -> None:
             raise ValueError("WATCHDOG_DISPATCH_NOT_ACCEPTED")
 
 
-def cancelled_scope_job(run, jobs, now, repository):
-    """Return the cancelled public guard's check ID only if no other job ran."""
-    day = now.date().isoformat()
-    if (repository != REPOSITORY or run.get("head_repository", {}).get("full_name") != repository
-            or run.get("path") != ".github/workflows/g11-free-runner.yml"
-            or run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch"
-            or run.get("display_title") != "LIVE-predeadline-" + day
-            or run.get("run_attempt") != 1 or run.get("status") != "completed"
-            or run.get("conclusion") != "cancelled" or type(run.get("id")) is not int
-            or type(run.get("run_number")) is not int or run["run_number"] <= 0):
-        return None
-    created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-    if (created.tzinfo is None or created.astimezone(JST).date() != now.date()
-            or not timedelta(0) <= now - created <= timedelta(hours=2)):
-        return None
-    rows = jobs.get("jobs")
-    if not isinstance(rows, list) or type(jobs.get("total_count")) is not int or len(rows) != jobs["total_count"]:
-        raise ValueError("WATCHDOG_TIMEOUT_JOBS_INCOMPLETE")
-    guard = [j for j in rows if j.get("name") == "operational-day-scope"]
-    other = [j for j in rows if j.get("name") != "operational-day-scope"]
-    if (len(guard) != 1 or guard[0].get("run_id") != run["id"]
-            or type(guard[0].get("id")) is not int or guard[0].get("status") != "completed"
-            or guard[0].get("conclusion") != "cancelled"
-            or not any(j.get("name") in {run["display_title"], "runtime"}
-                       or ("format('LIVE-{0}-{1}'" in str(j.get("name", ""))
-                           and "inputs.phase" in str(j.get("name", ""))) for j in other)
-            or any(j.get("run_id") != run["id"] or j.get("status") != "completed"
-                   or j.get("conclusion") != "skipped" or j.get("runner_id") not in (None, 0)
-                   or j.get("steps") for j in other)):
-        return None
-    return guard[0]["id"]
-
-
-def latest_dated_live(runs, day):
-    from predeadline_dispatch_v1 import same_day_predeadline
-    return next((r for r in runs if r.get("head_branch") == "main"
-                 and r.get("event") == "workflow_dispatch" and same_day_predeadline(r, day)), None)
-
-
-def timeout_dispatch_already_started(run, token):
-    """Use the immutable Actions step history as an at-most-once dispatch receipt.
-
-    The inspect job is serialized. A started step for this exact source owns
-    the attempt even if its POST timed out before returning a response.
-    """
-    from urllib.parse import urlencode
-    owner = int(os.environ["GITHUB_RUN_ID"])
-    if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
-        return True
-    api = f"https://api.github.com/repos/{REPOSITORY}/actions"
-    # Include earlier-started inspectors that could still have been running
-    # when the source was cancelled (the inspect job has a 3-minute limit).
-    since = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - timedelta(minutes=5)
-    query = urlencode({"branch": "main", "created": ">=" + since.isoformat(), "per_page": 100})
-    data = _get(f"{api}/workflows/g11-predeadline-critical-watchdog.yml/runs?" + query, token)
-    rows = data.get("workflow_runs")
-    if (not isinstance(rows, list) or data.get("total_count") != len(rows)
-            or not any(r.get("id") == owner for r in rows)):
-        raise ValueError("WATCHDOG_DISPATCH_HISTORY_INCOMPLETE")
-    marker = "Resume normal LIVE after scope timeout " + str(run["id"])
-    for row in rows:
-        if row["id"] == owner:
-            continue
-        if row.get("head_branch") != "main":
-            raise ValueError("WATCHDOG_DISPATCH_HISTORY_BINDING")
-        jobs = _get(f"{api}/runs/{row['id']}/jobs?filter=all&per_page=100", token)
-        if not isinstance(jobs.get("jobs"), list) or jobs.get("total_count") != len(jobs["jobs"]):
-            raise ValueError("WATCHDOG_DISPATCH_HISTORY_INCOMPLETE")
-        # An assigned inspect job can lose its steps on platform cancellation.
-        # Missing logs cannot prove that its normal dispatch never went out.
-        if any(j.get("name") == "inspect" and j.get("runner_id") and not j.get("steps")
-               and j.get("started_at", "") >= run["created_at"] for j in jobs["jobs"]):
-            raise ValueError("WATCHDOG_DISPATCH_STEP_HISTORY_MISSING")
-        if any(step.get("name") == marker and step.get("status") in {"in_progress", "completed"}
-               and step.get("conclusion") != "skipped"
-               for job in jobs["jobs"] for step in job.get("steps") or []):
-            return True
-    return False
-
-
-def recover_scope_timeout(run, now, token, repository, origin, *, clock=None, commit=False):
-    """Repair a broken normal chain, not a user cancellation or a provider pause."""
-    day = now.date().isoformat()
-    if repository != REPOSITORY or now.utcoffset() != timedelta(hours=9) or not 8 <= now.hour < 22:
-        return "OUTSIDE_WINDOW"
-    from daily_runtime_delivery_v1 import ORIGIN
-    if origin != ORIGIN:
-        return "UNVERIFIED_ORIGIN"
-    api = f"https://api.github.com/repos/{repository}"
-    base = api + "/actions/workflows/g11-free-runner.yml"
-    jobs = _get(f"{api}/actions/runs/{run['id']}/jobs?per_page=100", token)
-    check_id = cancelled_scope_job(run, jobs, now, repository)
-    if check_id is None:
-        return "CANCELLED_RUN_HELD"
-    annotations = _get(f"{api}/check-runs/{check_id}/annotations?per_page=100", token)
-    if not isinstance(annotations, list) or not any(
-            a.get("annotation_level") == "failure" and a.get("path") == ".github"
-            and a.get("message") in {"The job has exceeded the maximum execution time of 2m0s",
-                                     "The job has exceeded the maximum execution time of 5m0s"}
-            for a in annotations):
-        return "TIMEOUT_NOT_PROVED"
-    if confirmed_excluded_day(origin, day):
-        return "EXCLUDED_DAY"
-    latest_url = base + "/runs?branch=main&per_page=100"
-    at = clock() if clock else datetime.now(JST)
-    if at.date() != now.date() or not 8 <= at.hour < 22:
-        return "OUTSIDE_WINDOW"
-    feed = day_feed(origin, day)
-    if not feed or feed.get("stage") == "NIGHT":
-        return "NO_ACTIVE_DAY"
-    plan = morning_arm_plan(feed, at, day, os.environ.get("G11_SCOPE_AUTHORITY") if commit else None)
-    if at >= plan["last"]:
-        return "NIGHT_HANDOFF"
-    if check_published_official_inputs(day, at):
-        return "OFFICIAL_INPUT_HELD"
-    # Check every active status, even when an old active run fell off the
-    # unfiltered timeline. The latest prefix also catches completed successors.
-    if active_runtime_before_arm(token):
-        return "ACTIVE_RUNTIME"
-    data = _get(latest_url, token)
-    rows, total = data.get("workflow_runs"), data.get("total_count")
-    if not isinstance(rows, list) or type(total) is not int or len(rows) != min(100, total):
-        raise ValueError("WATCHDOG_TIMEOUT_HISTORY_INCOMPLETE")
-    current = latest_dated_live(rows, day)
-    if (not current or current.get("id") != run["id"] or current.get("run_attempt") != 1
-            or current.get("status") != "completed" or current.get("conclusion") != "cancelled"
-            or any(r.get("status") in ACTIVE for r in rows)):
-        return "ACTIVE_OR_SUPERSEDED"
-    # Bound a platform outage to one replacement after a healthy chain.
-    # A fresh invocation that times out again must not start a retry loop.
-    previous = latest_dated_live(rows[rows.index(current) + 1:], day)
-    if previous and previous.get("conclusion") == "cancelled":
-        return "REPEATED_CANCELLATION"
-    if previous is None and total > len(rows):
-        oldest_at = datetime.fromisoformat(rows[-1]["created_at"].replace("Z", "+00:00"))
-        if oldest_at.tzinfo is None or oldest_at.astimezone(JST).date() >= at.date():
-            return "HISTORY_INCOMPLETE"
-    if not commit:
-        if timeout_dispatch_already_started(run, token):
-            return "DISPATCH_ALREADY_ATTEMPTED"
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print("scope_timeout_run=" + str(run["id"]), file=output)
-            print("scope_timeout_authority=" + plan["authority"], file=output)
-        return "DISPATCH_STEP_ARMED"
-    _post(base + "/dispatches", token,
-          {"ref": "main", "inputs": {"phase": "predeadline", "operational_date": day}})
-    return "DISPATCH_ACCEPTED"
-
-
 def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
     if os.environ.get("GITHUB_EVENT_NAME") != "workflow_run":
         return False
@@ -228,12 +71,6 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
         raise ValueError("WATCHDOG_RUN_ID")
     base = f"https://api.github.com/repos/{repository}"
     run = _get(f"{base}/actions/runs/{run_id}", token)
-    if run.get("id") != run_id:
-        raise ValueError("WATCHDOG_RUN_ID_BINDING")
-    if run.get("conclusion") == "cancelled":
-        status = recover_scope_timeout(run, now, token, repository, os.environ["G11_APP_ORIGIN"].rstrip("/"))
-        print(f"G11_SCOPE_TIMEOUT_RECOVERY={status} run={run_id}")
-        return True
     jobs = _get(f"{base}/actions/runs/{run_id}/jobs?per_page=100", token)["jobs"]
     annotations = []
     for job in jobs:
@@ -248,8 +85,7 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
 
 def morning_watchdog_decision(feed: dict, runs: list[dict], now: datetime) -> str:
     day = now.date().isoformat()
-    if (before_morning_start(now) or not (2 <= now.hour < 8)
-            or (now.hour == 2 and now.minute < 15) or (now.hour == 7 and now.minute >= 35)):
+    if not (2 <= now.hour < 8) or (now.hour == 2 and now.minute < 15) or (now.hour == 7 and now.minute >= 35):
         return "OUTSIDE_MORNING_WINDOW"
     if any(run.get("status") in ACTIVE for run in runs):
         return "ACTIVE_RUNTIME"
@@ -257,12 +93,9 @@ def morning_watchdog_decision(feed: dict, runs: list[dict], now: datetime) -> st
             and feed.get("stage") in {"MORNING", "PREDEADLINE"}
             and isinstance(feed.get("daily_runtime"), dict)):
         return "MORNING_ALREADY_PUBLISHED"
-    retry_start = now.replace(hour=2, minute=0, second=0, microsecond=0)
-    if now.date() >= EFFECTIVE_DATE:
-        retry_start = datetime.combine(now.date(), MORNING_START, JST)
-    since = retry_start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     attempts = [run for run in runs if run.get("event") == "workflow_dispatch"
-                and str(run.get("created_at", "")) >= since]
+                and str(run.get("created_at", "")) >= (now.replace(hour=2, minute=0, second=0, microsecond=0)
+                                                        .astimezone(timezone.utc).isoformat().replace("+00:00", "Z"))]
     if len(attempts) >= 3:
         return "MORNING_RETRY_LIMIT"
     return "DISPATCH_MORNING"
@@ -300,16 +133,17 @@ def morning_predeadline_handoff_decision(feed: dict, runs: list[dict], jobs_for_
 
 
 def recover_morning(now: datetime, token: str, repository: str, origin: str) -> None:
-    if before_morning_start(now):
-        print("G11_MORNING_WATCHDOG=OUTSIDE_MORNING_WINDOW")
-        return
     day = now.date().isoformat()
     base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
-    feed = day_feed(origin, day)
+    try:
+        feed = _get(f"{origin}/api/g11-feed?date={day}")
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        feed = {}
     runs = _get(base + "/runs?per_page=100", token)["workflow_runs"]
     decision = morning_watchdog_decision(feed, runs, now)
     if decision == "DISPATCH_MORNING":
-        feed = day_feed(origin, day)
         runs = _get(base + "/runs?per_page=100", token)["workflow_runs"]
         decision = morning_watchdog_decision(feed, runs, now)
         if decision == "DISPATCH_MORNING":
@@ -688,32 +522,6 @@ def check_published_official_inputs(day, now=None):
     return 0
 
 
-def confirmed_excluded_day(origin, day):
-    """Honor explicit incident exclusion; missing/unreachable feed alone is not proof."""
-    from daily_runtime_delivery_v1 import ORIGIN
-    from predeadline_dispatch_v1 import NoRedirect
-    from urllib.request import build_opener
-    if origin != ORIGIN:
-        raise ValueError("WATCHDOG_DAY_VALIDITY_ORIGIN")
-    url = ORIGIN + "/api/g11-day-validity?date=" + day
-    request = Request(url, headers={"Accept": "application/json", "Accept-Encoding": "identity",
-        "User-Agent": "G11-Relay/1.0 (+https://github.com/tatsuuut/-g11-official-data-relay)"})
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=10) as response:
-            if response.status != 200 or response.geturl() != url:
-                return False
-            raw = response.read(16385)
-            if len(raw) > 16384:
-                return False
-            value = json.loads(raw)
-        return (type(value) is dict and value.get("schema") == "G11_DAY_VALIDITY_V1"
-            and value.get("date") == day and value.get("status") == "NO_CANONICAL_MORNING"
-            and value.get("normal_operation_eligible") is False
-            and value.get("canonical_records_mutated") is False and value.get("display_only") is True)
-    except (OSError, ValueError, TimeoutError):
-        return False
-
-
 def main(now: datetime | None = None) -> None:
     if os.environ.get("G11_ARM_MORNING") == "true":
         print("G11_MORNING_ARM=" + arm_morning_handoff())
@@ -722,18 +530,6 @@ def main(now: datetime | None = None) -> None:
     day = now.date().isoformat()
     token = os.environ["GH_TOKEN"]
     repository = os.environ["GITHUB_REPOSITORY"]
-    if os.environ.get("G11_SCOPE_TIMEOUT_RUN"):
-        run_id = int(os.environ["G11_SCOPE_TIMEOUT_RUN"])
-        if (run_id <= 0 or repository != REPOSITORY or os.environ.get("GITHUB_REF") != "refs/heads/main"
-                or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
-                or not re.fullmatch(r"[0-9a-f]{64}", os.environ.get("G11_SCOPE_AUTHORITY", ""))):
-            raise ValueError("WATCHDOG_TIMEOUT_DISPATCH_CONTEXT")
-        run = _get(f"https://api.github.com/repos/{repository}/actions/runs/{run_id}", token)
-        if run.get("id") != run_id:
-            raise ValueError("WATCHDOG_TIMEOUT_SOURCE_BINDING")
-        status = recover_scope_timeout(run, now, token, repository, os.environ["G11_APP_ORIGIN"].rstrip("/"), commit=True)
-        print(f"G11_SCOPE_TIMEOUT_RECOVERY={status} run={run_id}")
-        return
     if os.environ.get("G11_FAILED_LIVE_RUN_ID"):
         recover_failed_live(now, token, repository, os.environ["G11_APP_ORIGIN"].rstrip("/"))
         return
@@ -749,9 +545,6 @@ def main(now: datetime | None = None) -> None:
     feed = day_feed(origin, day)
     base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
     if not feed or feed.get("status") == "WAITING_FOR_FIRST_VERIFIED_FEED":
-        if day >= "2026-11-29" and confirmed_excluded_day(origin, day):
-            print("G11_DAYTIME_RECOVERY=EXCLUDED_DAY_NO_AUTHORITY_NO_REGENERATION")
-            return
         url = base + "/runs?branch=main&per_page=100"
         status = daytime_recovery_decision(feed, _get(url, token)["workflow_runs"], now)
         if status == "DISPATCH_SAME_DAY_RESCUE":
@@ -772,11 +565,6 @@ def main(now: datetime | None = None) -> None:
             print("official_input_day=" + day, file=output)
     base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
     runs = _get(base + "/runs?per_page=30", token)["workflow_runs"]
-    latest = latest_dated_live(runs, day)
-    if latest and latest.get("conclusion") == "cancelled":
-        status = recover_scope_timeout(latest, now, token, repository, origin)
-        print(f"G11_SCOPE_TIMEOUT_RECOVERY={status} run={latest['id']}")
-        return
     def jobs(run_id):
         return _get(f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100", token)["jobs"]
     status = decide(runs, jobs, now, day)
@@ -785,16 +573,8 @@ def main(now: datetime | None = None) -> None:
         return
     # Recheck active runs immediately before dispatch. A parallel self-chain
     # may have accepted a new invocation since the first read.
-    current_runs = _get(base + "/runs?per_page=30", token)["workflow_runs"]
-    current_live = latest_dated_live(current_runs, day)
-    if current_live and current_live.get("conclusion") == "cancelled":
-        print("G11_CRITICAL_WATCHDOG=NEW_CANCELLATION_HELD")
-        return
-    if decide(current_runs, jobs, now, day) not in {"STALE_CRITICAL", "NO_CRITICAL_RUN"}:
+    if decide(_get(base + "/runs?per_page=30", token)["workflow_runs"], jobs, now, day) not in {"STALE_CRITICAL", "NO_CRITICAL_RUN"}:
         print("G11_CRITICAL_WATCHDOG=DEFER_RACE_WITH_SELF_CHAIN")
-        return
-    if check_published_official_inputs(day, now):
-        print("G11_CRITICAL_WATCHDOG=OFFICIAL_INPUT_HELD")
         return
     payload = json.dumps({"ref": "main", "inputs": {"phase": "predeadline", "operational_date": day}}).encode()
     request = Request(base + "/dispatches", data=payload, method="POST",

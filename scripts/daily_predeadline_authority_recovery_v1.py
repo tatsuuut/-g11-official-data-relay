@@ -7,14 +7,12 @@ every real LOCK against its prior SHA and the morning deadline plan.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack
 from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 DAY = "2026-10-04"
@@ -405,39 +403,6 @@ def _run_same_day_rescue_night(day):
     print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return True
 
-def exhibition_input_scope(mode, day):
-    """Enter the reviewed input adapter after the retained input shims."""
-    scope = ExitStack()
-    if day != '2026-11-27' or mode not in ('critical', 'predeadline', 'night'):
-        return scope
-    if '--state-root' not in sys.argv:
-        return scope
-    if mode == 'night':
-        from isolated_research_runner_v1 import saved_exhibition_input_scope
-        state = Path(sys.argv[sys.argv.index('--state-root') + 1]).resolve()
-        return saved_exhibition_input_scope(state, day)
-    import os
-    candidate = Path(os.environ.get('G11_EXHIBITION_INPUT_SOURCE',
-        str(Path(__file__).resolve().parents[1] / '.g11-exhibition-input'))).resolve()
-    try:
-        from exhibition_input_compatibility_v1 import context
-        state = Path(sys.argv[sys.argv.index('--state-root') + 1]).resolve()
-        activation = scope.enter_context(context(state, day, candidate))
-        if isinstance(activation, dict):
-            print('G11_EXHIBITION_INPUT_COMPAT=APPLIED ' + json.dumps({
-                'operational_date_jst': day,
-                **{key: activation.get(key) for key in (
-                    'activated_at_jst', 'adapter_sha256', 'candidate_source_sha', 'frozen_source_sha')},
-            }, sort_keys=True), flush=True)
-    except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        # Optional transport cannot stop the unchanged primary collector.
-        # No body exception is swallowed here; only adapter entry is bounded.
-        reason = str(exc)
-        code = reason[:160] if reason.startswith(('EXHIBITION_INPUT_COMPAT:', 'EXHIBITION_SCOPE:')) else type(exc).__name__
-        print('G11_EXHIBITION_INPUT_COMPAT=DISABLED:' + code, flush=True)
-    return scope
-
-
 def main():
     mode = sys.argv[1]
     if mode == "night-baseline":
@@ -476,26 +441,18 @@ def main():
             from g11.relay import predeadline_critical_v1
             from predeadline_content_retry_v1 import bounded_content_retry
             from critical_formal_lock_scope_v1 import formal_lock_scope
-            from independent_fallback_v1 import context as independent_fallback_scope
-            from independent_original_display_v1 import context as independent_original_scope
-            # Capture the already-installed parser/collector identities. Compile
-            # the formal scope afterward so its copied globals include the
-            # exhibition audit hook before the existing checkpoint tree hash.
-            with bounded_content_retry(early_capture=True), exhibition_input_scope(mode, day), independent_fallback_scope(day), independent_original_scope(day), formal_lock_scope(day):
+            with bounded_content_retry(early_capture=True), formal_lock_scope(day):
                 predeadline_critical_v1.main()
         elif mode == "predeadline":
             guard_optional_mashiro_shadow()
             from g11.relay import predeadline_nowait_v1
             from predeadline_race_isolation_v1 import isolate_predeadline_inputs
             from predeadline_content_retry_v1 import bounded_content_retry
-            from independent_fallback_v1 import context as independent_fallback_scope
-            from independent_original_display_v1 import context as independent_original_scope
-            with isolate_predeadline_inputs(), bounded_content_retry(), exhibition_input_scope(mode, day), independent_fallback_scope(day), independent_original_scope(day):
+            with isolate_predeadline_inputs(), bounded_content_retry():
                 return predeadline_nowait_v1.main(sys.argv[1:])
         elif mode == "night":
             from g11.relay import v1
-            with exhibition_input_scope(mode, day):
-                return v1.main(sys.argv[1:])
+            return v1.main(sys.argv[1:])
         else:
             raise RuntimeError("PREDEADLINE_RECOVERY_MODE")
 

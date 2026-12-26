@@ -31,10 +31,6 @@ jobs:
     if: vars.G11_RELAY_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    outputs:
-      rollover_day: ${{steps.input.outputs.day}}
-      previous_copy: ${{steps.research-prior.outputs.recover_previous || steps.research-prior.outputs.previous}}
-      verified_copy: ${{steps.artifact-proof.outputs.verified || steps.research-prior.outputs.recover_current}}
     env:
       TZ: Asia/Tokyo
       G11_APP_ORIGIN: https://g11-race-lab.higatatsunori2.chatgpt.site
@@ -78,61 +74,6 @@ jobs:
       - name: Restore the same frozen source for read-only research
         if: steps.window.outputs.active=='true'
         run: python3 scripts/daily_runtime_bootstrap_v1.py prepare --state-root .research-state --operational-date '${{steps.input.outputs.day}}' --phase predeadline --source-root .g11-private
-      - name: Checkout activated exhibition input reader for saved-only research
-        if: steps.window.outputs.active=='true'&&steps.input.outputs.day=='2026-11-27'
-        continue-on-error: true
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: tatsuuut/boat-brain-lab
-          ref: 614905a4001d6f4392ece21f49a30b3b4991581c
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
-          path: .g11-exhibition-input
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            .github/workflows/g11-predeadline-critical-path-ci.yml
-            docs/EXHIBITION_THIRD_SOURCE_20261127.md
-            docs/P3_ORIGINAL_INPUT_RUNTIME_PROTOCOL_20261114.json
-            g11/canonical/boatcast_preview_v1.py
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_metadata.json
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_str3.txt
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_stt.txt
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_sui.txt
-            g11/canonical/fixtures/boatcast_preview_20261127_18_03_tkz.txt
-            g11/canonical/fixtures/fun_original_20261126_20_12.html
-            g11/canonical/fixtures/fun_original_20261126_20_12.json
-            g11/canonical/fun_original_display_v1.py
-            g11/canonical/official_pipeline.py
-            g11/canonical/published_preview_v1.py
-            g11/canonical/shared_original_display_v1.py
-            g11/canonical/test_boatcast_preview_admission_v1.py
-            g11/canonical/test_boatcast_preview_v1.py
-            g11/canonical/test_exhibition_third_routing_v1.py
-            g11/canonical/test_fun_original_display_v1.py
-            g11/canonical/test_p3_boatcast_preview_transport_v1.py
-            g11/canonical/test_shared_original_display_v1.py
-            g11/growth_p3/v1_1/current_runtime_v1.py
-            g11/growth_p3/v1_1/test_official_display_tickets_v1.py
-            g11/growth_p3/v1_1/true_only_models_v2.py
-            g11/relay/test_verified_venue_live_v1.py
-            g11/relay/verified_venue_live_v1.py
-            g11/wild_pack/v1/runtime_orchestrator_v1.py
-            g11/wild_pack/v1/test_runtime_orchestrator_v1.py
-            p3/formal_input_admission/v1/audit/formal_input_admission_static_auditor_v1.py
-            p3/formal_input_admission/v1/design/FORMAL_INPUT_ADMISSION_GATE_DESIGN_V1.json
-            p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_EVIDENCE_V1.json
-            p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-            p3/formal_input_admission/v1/src/formal_input_admission_gate_v1.py
-            p3/formal_invocation_adapter/v1/audit/formal_p3_invocation_adapter_static_auditor_v1.py
-            p3/formal_invocation_adapter/v1/design/FORMAL_P3_INVOCATION_ADAPTER_DESIGN_V1.json
-            p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_EVIDENCE_V1.json
-            p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-            p3/formal_invocation_adapter/v1/src/formal_p3_invocation_adapter_v1.py
-            tests/test_exhibition_third_source_authority_v1.py
-            tests/test_exhibition_third_source_scope_v1.py
-            tools/verify_exhibition_third_source_scope_v1.py
-            tools/verify_p3_original_input_runtime_patch_v1.py
       - name: Checkout the pinned official-display comparison
         id: display-source
         if: steps.window.outputs.active=='true'
@@ -223,21 +164,16 @@ jobs:
         with:
           path: .relay-cache/state.tgz.gpg
           key: ${{steps.input.outputs.research_key}}
-          fail-on-cache-miss: false
-      - name: Authenticate the newest retained research checkpoint
-        id: research-prior
-        if: steps.window.outputs.active=='true'
+          fail-on-cache-miss: true
+      - name: Authenticate prior research outputs
+        if: steps.research-cache.outputs.cache-hit=='true'
         env:
-          GH_TOKEN: ${{github.token}}
-          MATCHED_RESEARCH_KEY: ${{steps.research-cache.outputs.cache-matched-key}}
-          EXPECTED_RESEARCH_KEY: ${{steps.input.outputs.research_key}}
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
-          DAY: ${{steps.input.outputs.day}}
         run: |
           set -euo pipefail
-          test -z "$MATCHED_RESEARCH_KEY" || test "$MATCHED_RESEARCH_KEY" = "$EXPECTED_RESEARCH_KEY"
+          test '${{steps.research-cache.outputs.cache-matched-key}}' = '${{steps.input.outputs.research_key}}'
           exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
-          python3 -S scripts/research_artifact_handoff_v1.py restore --day "$DAY" --destination .research-previous
+          python3 scripts/isolated_research_runner_v1.py decode --destination .research-previous
           exec 3<&-
       - name: Prepare dependencies only for an open research window
         if: steps.window.outputs.active=='true' && steps.window.outputs.closing!='true'
@@ -247,7 +183,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: tatsuuut/boat-brain-lab
-          ref: 58f5b309e2ff2146468f50922149c78e0ef260ee
+          ref: 9c265a5433b81d501d6f1d35a32287bf79c2447b
           token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
           path: .g11-deme-research
           persist-credentials: false
@@ -299,41 +235,6 @@ jobs:
         uses: ./.github/actions/g11-publication-checkpoint
         with:
           cache-key: g11-research-v1-${{steps.input.outputs.day}}-${{github.run_id}}-${{github.run_attempt}}
-      - name: Bound encrypted research handover storage
-        id: artifact-size
-        continue-on-error: true
-        if: steps.persisted.outputs.ready=='true' && steps.research-prior.outputs.enabled=='true'
-        env:
-          EXISTING_COPIES: ${{steps.research-prior.outputs.count}}
-        run: |
-          set -euo pipefail
-          test "${EXISTING_COPIES:-4}" -lt 4
-          test "$(stat -c %s .relay-cache/state.tgz.gpg)" -le 33554432
-          echo "G11_RESEARCH_HANDOVER_CIPHER_SHA256=$(sha256sum .relay-cache/state.tgz.gpg | cut -d' ' -f1)"
-      - name: Retain verified research independently of the cache
-        if: steps.artifact-size.outcome=='success'
-        id: research-artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: g11-isolated-research-handover-v1-${{steps.input.outputs.day}}
-          path: .relay-cache/state.tgz.gpg
-          if-no-files-found: error
-          include-hidden-files: true
-          compression-level: 0
-          retention-days: 1
-      - name: Verify retained research artifact bytes
-        id: artifact-proof
-        continue-on-error: true
-        if: steps.research-artifact.outcome=='success'
-        env:
-          GH_TOKEN: ${{github.token}}
-          ARTIFACT: ${{steps.research-artifact.outputs.artifact-id}}
-          DAY: ${{steps.input.outputs.day}}
-        run: python3 -S scripts/research_artifact_handoff_v1.py verify --day "$DAY" --verified "$ARTIFACT"
-      - name: Record successful retained research artifact verification
-        if: steps.artifact-proof.outcome=='success' && steps.artifact-proof.outputs.verified!='' && steps.artifact-proof.outputs.verified==steps.research-artifact.outputs.artifact-id
-        run: echo 'G11_RETAINED_RESEARCH_ARTIFACT_VERIFIED'
       - name: Publish the independent fixed-study app display after verified persistence
         if: steps.research.outcome=='success' && (steps.persisted.outputs.ready=='true' || steps.research.outputs.no_change=='true')
         env:
@@ -474,24 +375,3 @@ jobs:
         run: |
           echo "::error::Previous-day fixed-study reconciliation is incomplete. See selection, binding, evidence and readback above."
           exit 1
-
-
-  rotate-research-artifacts:
-    needs: saved-research
-    if: always() && needs.saved-research.outputs.previous_copy != '' && needs.saved-research.outputs.verified_copy != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Retain the verified current and previous research checkpoints
-        env:
-          GH_TOKEN: ${{github.token}}
-          DAY: ${{needs.saved-research.outputs.rollover_day}}
-          VERIFIED: ${{needs.saved-research.outputs.verified_copy}}
-          PREVIOUS: ${{needs.saved-research.outputs.previous_copy}}
-        run: python3 -S scripts/research_artifact_handoff_v1.py prune --day "$DAY" --verified "$VERIFIED" --previous "$PREVIOUS"

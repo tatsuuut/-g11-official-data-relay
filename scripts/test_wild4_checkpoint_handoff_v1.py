@@ -256,13 +256,6 @@ class OverlappedCheckpointDispatchTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, ''); self.assertEqual(calls, '')
 
-    def test_no_market_input_skips_optional_worker_digest_on_both_full_paths(self):
-        for delayed in (False, True):
-            result, output, calls = self.exercise(count=0, corrupt=True, fallback=delayed)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('NO_NEW_INPUT', result.stdout)
-            self.assertEqual((output, calls), ('', ''))
-
     def test_bad_checkpoint_or_capture_stops_before_dispatch(self):
         for kwargs in ({'key': KEY+'4'}, {'key': KEY.replace('critical', 'published')},
                        {'status': 'PARTIAL'}, {'corrupt': True}):
@@ -311,18 +304,10 @@ class CompactDispatchTests(unittest.TestCase):
         import encrypt_runtime_state_v1 as archive
         action=(ROOT/'.github/actions/g11-publication-checkpoint/action.yml').read_text()
         block=action.split('    - name: Start WILD4 from a verified full reconstruction before large backup transfer\n',1)[1].split('    - name:',1)[0]
-        self.assertIn('scripts/warm_publication_orchestrator_v1.py handoff',block)
-        script=' '.join(line.strip() for line in block.split('      run: >-\n',1)[1].splitlines())
-        for name,value in (('wild4-day',DAY),('cache-key',KEY),('capture-stage','critical'),('prewarm',prewarm)):
-            script=script.replace('${{ inputs.'+name+' }}',value)
+        script=textwrap.dedent(block.split('      run: |\n',1)[1])
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);out=root/'.relay-output';out.mkdir();(root/'scripts').mkdir()
             (root/'scripts/encrypt_runtime_state_v1.py').write_text((ROOT/'scripts/encrypt_runtime_state_v1.py').read_text())
-            (root/'scripts/warm_publication_orchestrator_v1.py').write_text((ROOT/'scripts/warm_publication_orchestrator_v1.py').read_text())
-            (root/'bin').mkdir()
-            gh=root/'bin/gh'
-            gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$TEST_CALLS"\nexit "$TEST_STATUS"\n')
-            gh.chmod(0o755)
             cipher=out/'early-delta.tgz.gpg';cipher.write_bytes(b'complete authenticated compact checkpoint')
             delta_key='g11-state-v4-delta-'+DAY+'-123'
             archive.atomic_json(out/'early-delta-ready.json',{'day':DAY,'run_id':'123','checkpoint_key':KEY,
@@ -332,8 +317,9 @@ class CompactDispatchTests(unittest.TestCase):
             output=root/'output';calls=root/'calls'
             env={**os.environ,'GITHUB_OUTPUT':str(output),'TEST_CALLS':str(calls),'GITHUB_RUN_ID':'123',
                 'OPERATIONAL_DATE':DAY,'CHECKPOINT_KEY':KEY,'DELTA_KEY':delta_key,'TEST_STATUS':str(dispatch_status),
-                'PREWARM_STATUS':prewarm,'PATH':str(root/'bin')+os.pathsep+os.environ['PATH']}
-            result=subprocess.run(['bash','-c',script],cwd=root,env=env,text=True,capture_output=True,timeout=10)
+                'PREWARM_STATUS':prewarm}
+            stub='gh() { printf "%s\\n" "$@" >> "$TEST_CALLS"; return "$TEST_STATUS"; }\n timeout() { shift 3; "$@"; }\n'
+            result=subprocess.run(['bash','-c',stub+script],cwd=root,env=env,text=True,capture_output=True,timeout=10)
             return result,output.read_text() if output.exists() else '',calls.read_text() if calls.exists() else ''
 
     def test_full_reconstruction_can_start_before_large_backup_but_canonical_gate_is_unchanged(self):

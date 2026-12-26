@@ -267,7 +267,7 @@ class SplitEncryptionTests(unittest.TestCase):
             with patch.object(sys,'argv',args),patch.object(archive.os,'dup',side_effect=lambda _:duplicate(fd)), \
                     patch.object(archive,'prepare_compact_checkpoint') as prepare,patch.object(archive,'encrypt') as full:
                 archive.main()
-                prepare.assert_called_once_with(root,output,base_key,secret=secret,capture_stage='critical')
+                prepare.assert_called_once_with(root,output,base_key,secret=secret)
                 self.assertEqual(full.call_count,0 if delta_only else 1)
                 self.assertEqual(output.read_bytes(),b'unchanged exact base ciphertext')
 
@@ -280,7 +280,7 @@ class SplitEncryptionTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_compact_proof_can_precede_publication_with_complete_full_readback_fallback(self):
+    def test_compact_dispatch_precedes_full_encryption_but_canonical_publication_still_requires_full_readback(self):
         source=(ROOT/'.github/actions/g11-publication-checkpoint/action.yml').read_text()
         names=['Start WILD4 from a verified full reconstruction before large backup transfer',
                'Encrypt the complete state before full backup and canonical publication',
@@ -296,20 +296,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('--passphrase', (ROOT/'scripts/encrypt_runtime_state_v1.py').read_text())
         self.assertIn('set -euo pipefail',full)
         self.assertNotIn('continue-on-error',full)
-        self.assertIn("steps.compact-verified.outputs.ready != 'true'", full)
-        self.assertIn('value: ${{ steps.compact-verified.outputs.ready || steps.verified.outputs.ready }}',source)
-        self.assertIn('full-ready:',source)
         self.assertIn('value: ${{ steps.verified.outputs.ready }}',source)
-        proof=source.split('    - name: Verify complete compact publication reconstruction\n',1)[1].split('    - name:',1)[0]
-        self.assertIn("inputs.allow-compact == 'true'",proof)
-        self.assertIn("steps.compact-readback.outputs.cache-hit == 'true'",proof)
-        self.assertIn('scripts/compact_publication_checkpoint_v1.py verify',proof)
-        self.assertLess(source.index('    - name: Verify complete compact publication reconstruction\n'),indexes[1])
         workflow=(ROOT/'.github/workflows/g11-free-runner.yml').read_text()
         critical=workflow.split('      - name: Encrypt critical state before optional work\n',1)[1].split('      - name:',1)[0]
-        self.assertIn('warm_publication_orchestrator_v1.py critical-encrypt',critical)
-        import warm_publication_orchestrator_v1 as publication
-        self.assertIn('prepare_compact_checkpoint', __import__('inspect').getsource(publication.critical_encrypt))
+        self.assertIn('--delta-only',critical)
         save=workflow.split('      - name: Save early encrypted critical checkpoint\n',1)[1].split('      - name:',1)[0]
         self.assertIn("encrypt-full: 'true'",save)
 
@@ -319,12 +309,7 @@ class WorkflowTests(unittest.TestCase):
         for name in ['Encrypt critical state before optional work', 'Encrypt changed state before persistence',
                      'Persist delivery receipts', 'Keep the predeadline relay alive between delayed cron starts', 'Rescue']:
             step = text.split('      - name: '+name+'\n', 1)[1].split('      - name:', 1)[0]
-            if '        run: |\n' not in step:
-                script = step.split('        run: ', 1)[1].strip()
-                self.assertIn('warm_publication_orchestrator_v1.py', script)
-                compile((ROOT/'scripts/warm_publication_orchestrator_v1.py').read_text(), 'actual-chain-and-encrypt-helper', 'exec')
-            else:
-                script = textwrap.dedent(step.split('        run: |\n', 1)[1])
+            script = textwrap.dedent(step.split('        run: |\n', 1)[1])
             result = subprocess.run(['bash', '-n'], input=script, text=True, capture_output=True)
             self.assertEqual(0, result.returncode, name + ': ' + result.stderr)
 
@@ -343,21 +328,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('uses: actions/cache/save@', step('Save state'))
         self.assertIn("steps.deme-live.outcome!='success'", step('Save state'))
         self.assertIn("steps.delivery-checkpoint.outputs.ready=='true'", step(order[-1]))
-        # Each persistence boundary routes the complete state through the same
-        # atomic encryptor. The final route can also return a proven full readback.
-        import compact_publication_checkpoint_v1 as publication
-        for name, mode in [('Encrypt changed state before persistence', 'full'),
-                           ('Persist delivery receipts', 'delivery')]:
-            self.assertEqual(1, step(name).count(
-                f'python3 scripts/compact_publication_checkpoint_v1.py {mode} --day'))
-            with patch.object(sys, 'argv', ['checkpoint', mode, '--day', DAY, '--reuse', 'false']), \
-                    patch.dict(os.environ, {'G11_PRIVATE_REPO_TOKEN': 'fixture'}), \
-                    patch.object(archive, 'encrypt') as encrypt:
-                publication.main()
-                root, target = encrypt.call_args.args
-                self.assertEqual((root, target), (Path('.relay-state'), Path('.relay-cache/state.tgz.gpg')))
-                self.assertIsInstance(encrypt.call_args.kwargs['passphrase_fd'], int)
-        self.assertIn('scripts/warm_publication_orchestrator_v1.py critical-encrypt', text)
+        self.assertEqual(3, text.count('python3 scripts/encrypt_runtime_state_v1.py'))
 
     def test_normal_and_rescue_live_defer_research_and_failed_publish_keeps_it(self):
         import itertools
@@ -433,22 +404,6 @@ class CompleteDeltaTests(unittest.TestCase):
         with tarfile.open(self.delta,'w:gz') as output:
             for member,raw in items:
                 member.size=len(raw);output.addfile(member,io.BytesIO(raw))
-
-    def test_alternate_only_preserves_full_fallback_without_scanning_base_cipher(self):
-        from contextlib import chdir
-        self.state['CRITICAL'].update(LAST_TIMELY_SOURCE_COUNT=0, LAST_TIMELY_V53_COUNT=3)
-        (self.target / 'relay-state.json').write_text(json.dumps(self.state))
-        with chdir(self.root):
-            output = Path('.relay-output')
-            output.mkdir()
-            (output / 'base-inventory.json').write_text(json.dumps({'schema': archive.DELTA_SCHEMA, 'inventory': self.before}))
-            cipher, ready = archive.compact_paths('critical')
-            cipher.touch()
-            ready.touch()
-            with patch.object(archive, 'file_sha', side_effect=AssertionError('unexpected digest scan')):
-                archive.prepare_compact_checkpoint(self.target, self.cipher, self.base_key, secret=b'unused')
-            self.assertFalse(cipher.exists())
-            self.assertFalse(ready.exists())
 
     def test_exact_reconstruction_preserves_all_history_models_empty_directories_modes_and_sources(self):
         source_before=archive.snapshot_state(self.target);dest=self.restored()

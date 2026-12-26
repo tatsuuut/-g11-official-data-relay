@@ -9,50 +9,6 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
-    "scripts/verify_m1_night_readback_v1.py",
-    "scripts/test_verify_m1_night_readback_v1.py",
-    ".github/workflows/g11-morning-wake.yml",
-    "ops/morning-wake.txt",
-    "scripts/research_artifact_handoff_v1.py",
-    "scripts/test_research_artifact_handoff_v1.py",
-    "scripts/morning_wake_v1.py",
-    "scripts/morning_start_v1.py",
-    "scripts/test_morning_wake_v1.py",
-    "scripts/excluded_operational_day_v1.py",
-    "scripts/test_excluded_operational_day_v1.py",
-    "scripts/test_watchdog_excluded_day_v1.py",
-    "scripts/checkpoint_authority_eligibility_v1.py",
-    "scripts/test_checkpoint_authority_eligibility_v1.py",
-    "scripts/test_normal_night_saved_input_scope_v1.py",
-    "scripts/saved_alternate_archive_v1.py",
-    "docs/normal-operation-recovery-20261202.md",
-    ".github/workflows/g11-recovery-inventory-v1.yml",
-    "scripts/recovery_inventory_v1.py",
-    "scripts/independent_original_display_v1.py",
-    "scripts/test_independent_original_display_v1.py",
-    "scripts/independent_fallback_v1.py",
-    "scripts/completed_overlap_readback_v1.py",
-    "scripts/test_independent_fallback_v1.py",
-    "scripts/test_independent_fallback_integration_v1.py",
-    "docs/independent-fallback-recovery-20261127.md",
-    "scripts/compact_publication_checkpoint_v1.py",
-    "scripts/test_compact_publication_checkpoint_v1.py",
-    "scripts/compact_runtime_recovery_v1.py",
-    "scripts/test_compact_runtime_recovery_v1.py",
-    "scripts/test_compact_cancel_recovery_v1.py",
-    "scripts/test_compact_warm_recovery_v1.py",
-    "scripts/test_compact_warm_stage_v1.py",
-    "scripts/wild4_compact_transport_v1.py",
-    "scripts/test_wild4_compact_transport_v1.py",
-    "scripts/warm_publication_orchestrator_v1.py",
-    "scripts/test_warm_publication_orchestrator_v1.py",
-    "docs/predeadline-compact-publication-20261127.md",
-    "scripts/p3_motor_comment_display_v1.py",
-    "scripts/p3_comment_transport.py",
-    "scripts/test_p3_motor_comment_display_v1.py",
-    'scripts/exhibition_input_compatibility_v1.py',
-    'scripts/test_exhibition_input_compatibility_v1.py',
-    'scripts/test_exhibition_today_frozen_consumers_v1.py',
     "scripts/test_wild4_alternate_market_v1.py",
     "scripts/postprocess_delivery_v1.py",
     "scripts/test_postprocess_delivery_v1.py",
@@ -68,8 +24,6 @@ ALLOWED_FILES = {
     '.github/workflows/g11-tactical-manshu-audit.yml',
     'scripts/predeadline_input_health_v1.py',
     'scripts/test_predeadline_input_health_v1.py',
-    'scripts/predeadline_capture_diagnostics_v1.py',
-    'scripts/test_predeadline_capture_diagnostics_v1.py',
     'docs/predeadline-input-health-20261117.md',
     'scripts/mashiro_p3_bridge_v1.py',
     '.github/workflows/g11-mashiro-p3-bridge-audit.yml',
@@ -1121,12 +1075,8 @@ def main() -> int:
         # WILD4 additionally admits the exact pinned read-only alternate market
         # verifier and input union; model, LOCK and learning bodies stay frozen.
         # Date/cache-bound saved MORNING delivery adds transport only; no prediction code.
-        # The named seed2 owner command and fingerprint add exactly 669 bytes;
-        # model, LOCK, promotion and learning implementations remain frozen.
-        # The exact same-day exhibition source checkout adds transport only.
-        # Reviewed same-day eligibility/quarantine adds persistence routing only; no private implementation.
-        cap = (139_103 if name == ".github/workflows/g11-free-runner.yml" else
-               151_029 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
+        cap = (131_997 if name == ".github/workflows/g11-free-runner.yml" else
+               150_340 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")
         text = path.read_text(encoding="utf-8")

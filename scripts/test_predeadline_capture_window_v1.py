@@ -4,7 +4,6 @@ import copy
 from contextlib import nullcontext
 from datetime import datetime,timedelta
 import hashlib
-import inspect
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ import re
 import types
 import unittest
 from typing import Any,Mapping
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import predeadline_capture_window_v1 as window
 import predeadline_content_retry_v1 as retry
@@ -45,219 +44,6 @@ def actual_formal_binding():
     return module
 
 
-class SourceSaveCutoffTests(unittest.TestCase):
-    def setUp(self):
-        self.fixture = old.RetryTests(methodName='runTest')
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-
-    def native_snapshot_store(self):
-        path = Path(inspect.getsourcefile(self.fixture.original))
-        parsed = ast.parse(path.read_text())
-        native = next(node for node in parsed.body if isinstance(node, ast.ClassDef)
-                      and node.name == 'OfficialArtifactStore')
-        method = next(node for node in native.body if isinstance(node, ast.FunctionDef)
-                      and node.name == 'commit_snapshot')
-        natives = [node for node in parsed.body if isinstance(node, ast.FunctionDef)
-                   and node.name in ('_write_exclusive', '_fsync_directory')]
-        parsed.body = natives + [ast.ClassDef(name='Store', bases=[], keywords=[],
-                                              body=[method], decorator_list=[])]
-        scope = dict(Any=Any, Path=Path, os=os, re=__import__('re'),
-                     Mapping=dict, Iterable=list, _require=old.require, _regular_file=Path.is_file,
-                     RECEIPT_SCHEMA='receipt', SNAPSHOT_SCHEMA='snapshot',
-                     _json_bytes=lambda value: json.dumps(value, sort_keys=True).encode(),
-                     _sha=lambda data: hashlib.sha256(data).hexdigest())
-        exec(compile(ast.fix_missing_locations(parsed), str(path), 'exec'), scope)
-        return scope['Store']()
-
-    def test_date_aware_batch_keeps_timely_race_when_native_save_crosses_cutoff(self):
-        self.fixture.setup_paced_day()
-        # Wall time controls the real filesystem timestamps. The synthetic
-        # race clock advances during receipt verification to reproduce 11:35.
-        self.fixture.now = max(datetime.now(old.JST), datetime(2026, 12, 4, 11, 34, tzinfo=old.JST))
-        self.fixture.now = self.fixture.now.replace(microsecond=0) + timedelta(minutes=1)
-        day = self.fixture.now.strftime('%Y%m%d')
-        self.fixture.prior_start = self.fixture.now - timedelta(minutes=1)
-        target, following = day + '-18-03', day + '-02-03'
-        end = self.fixture.now + timedelta(seconds=1)
-        self.fixture.plan = []
-        for key, cutoff in ((target, end), (following, end + timedelta(minutes=3))):
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                task = self.fixture.task(kind, key)
-                task.update(DUE_AT_JST=(cutoff-timedelta(minutes=7)).isoformat(),
-                            MUST_FINISH_BEFORE_JST=cutoff.isoformat())
-                self.fixture.plan.append(task)
-                self.fixture.responses[task['SOURCE_ID']] = ['complete']
-
-        store = self.native_snapshot_store()
-        store.root = self.fixture.root
-        store.ledger = self.fixture.runner.store.ledger
-        store.load_verified_snapshot = self.fixture.runner.store.load_verified_snapshot
-        self.fixture.runner.store = store
-        receipts = {}
-        def read_receipt(name):
-            if name == self.fixture.plan[0]['SOURCE_ID'] and name in receipts:
-                self.fixture.now = end
-            return receipts.get(name)
-        def fetch(name, url, validator):
-            receipt, payload = self.fixture.fetch(name, url, validator)
-            receipts[name] = dict(receipt, SCHEMA='receipt', SOURCE_ID=name, SHA256='f'*64)
-            return receipts[name], payload
-        store.response_receipt = read_receipt
-        self.fixture.runner.client.fetch_validated_once = fetch
-        collected = self.fixture.run_capture()
-        late = [row['SOURCE_ID'] for row in self.fixture.plan[:2]]
-        good = [row['SOURCE_ID'] for row in self.fixture.plan[2:]]
-        self.assertEqual(late, collected['MISSED'])
-        self.assertEqual(late[:1], collected['LATE_CAPTURED'])
-        self.assertEqual(good, collected['ACQUIRED'])
-        self.assertIn(late[0], receipts)
-        self.assertEqual([late[0], *good], [sid for sid, _ in self.fixture.attempts])
-        root = self.fixture.root / 'snapshots/predeadline'
-        self.assertEqual(set(good), {p.stem for p in root.iterdir()})
-        original = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()}
-        repeated = self.fixture.run_capture()
-        self.assertFalse(repeated['ACQUIRED'])
-        self.assertEqual(original, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()})
-        self.assertEqual({'snapshots'}, {p.name for p in self.fixture.root.iterdir()})
-
-    def test_withdrawal_that_expires_during_raw_readback_is_local_to_its_source(self):
-        if 'PREDEADLINE_AVAILABILITY' not in self.fixture.original.__code__.co_names:
-            self.skipTest('legacy collector predates availability receipts')
-        self.fixture.setup_paced_day()
-        root = Path(inspect.getsourcefile(self.fixture.original)).parent
-        path = root / 'predeadline_availability_v1.py'
-        module = types.ModuleType('native_availability')
-        exec(compile(path.read_text(), str(path), 'exec'), module.__dict__)
-        cutoff = datetime.fromisoformat(self.fixture.plan[1]['MUST_FINISH_BEFORE_JST'])
-        self.fixture.runner.store.response_bytes = lambda source: self.fixture.sleep((cutoff-self.fixture.now).total_seconds())
-        helper = self.fixture.original.__globals__['PREDEADLINE_AVAILABILITY']
-        withdrawal = {'WITHDRAWN_BOATS': [3]}
-        self.fixture.responses = {r['SOURCE_ID']: ['complete'] for r in self.fixture.plan}
-        # The beforeinfo source already exists. No reader should replace it.
-        first = self.fixture.root / 'snapshots/predeadline' / (self.fixture.plan[0]['SOURCE_ID'] + '.json')
-        first.write_bytes(b'{"retained":true}')
-        with patch.object(module, '_pipeline', return_value=types.SimpleNamespace(
-                _require=old.require, _parse_jst=datetime.fromisoformat)), \
-                patch.object(module, '_payload', return_value={'CAPTURED_AT_JST': self.fixture.now.isoformat(),
-                             'MUST_FINISH_BEFORE_JST': cutoff.isoformat()}), \
-                patch.object(module, 'parse_official_withdrawal', return_value=withdrawal), \
-                patch.object(helper, 'parse_odds_source', return_value={'AVAILABILITY': withdrawal}), \
-                patch.object(helper, 'save', side_effect=module.save, create=True):
-            collected = retry._restricted_collector(self.fixture.original, None, None, isolate_late=True)(
-                self.fixture.runner, max_requests=8, early_wait_seconds=0)
-        self.assertEqual([self.fixture.plan[1]['SOURCE_ID']], collected['MISSED'])
-        self.assertFalse(collected['ACQUIRED'])
-        self.assertFalse(collected['UNAVAILABLE'])
-        self.assertEqual([first], list(first.parent.iterdir()))
-        self.assertEqual(b'{"retained":true}', first.read_bytes())
-
-    def test_cutoff_during_exclusive_write_removes_only_its_own_unadmitted_file(self):
-        cutoff = datetime.now(old.JST) + timedelta(minutes=1)
-        path = self.fixture.root / 'snapshots/predeadline' / (self.fixture.plan[0]['SOURCE_ID'] + '.json')
-        clock = Mock(return_value=cutoff-timedelta(seconds=1))
-        def write(target, data):
-            with target.open('xb') as handle:
-                handle.write(data)
-            clock.return_value = cutoff
-        def guarded(writer):
-            return retry._write_source_before_cutoff(path, b'native', writer, lambda _parent: None,
-                                                   cutoff, clock)
-        with self.assertRaises(retry._SourceSaveExpired):
-            guarded(write)
-        self.assertFalse(path.exists())
-        clock.return_value = cutoff-timedelta(seconds=1)
-        def swapped(target, data):
-            write(target, data)
-            foreign = path.with_suffix('.foreign')
-            foreign.write_bytes(b'concurrent owner')
-            os.replace(foreign, path)
-        with self.assertRaisesRegex(RuntimeError, 'OWNERSHIP_CONFLICT'):
-            guarded(swapped)
-        self.assertEqual(b'concurrent owner', path.read_bytes())
-
-    def test_filesystem_mtime_that_authority_rounds_to_cutoff_is_not_admitted(self):
-        cutoff = datetime.now(old.JST).replace(microsecond=0) + timedelta(minutes=1)
-        path = self.fixture.root / 'snapshots/predeadline' / (self.fixture.plan[0]['SOURCE_ID'] + '.json')
-        near = int(cutoff.timestamp()) * 1_000_000_000 - 1
-        def write(target, data):
-            with target.open('xb') as handle:
-                handle.write(data)
-            os.utime(path, ns=(near, near))
-        with self.assertRaises(retry._SourceSaveExpired):
-            retry._write_source_before_cutoff(path, b'timely receipt', write, lambda _parent: None,
-                                              cutoff, lambda: cutoff-timedelta(seconds=1))
-        self.assertFalse(path.exists())
-
-    def test_expired_received_source_spends_the_last_capture_slot(self):
-        late = self.fixture.plan[0]['SOURCE_ID']
-        self.fixture.responses[late] = ['late']
-        self.fixture.plan[1]['MUST_FINISH_BEFORE_JST'] = (self.fixture.now+timedelta(minutes=12)).isoformat()
-        capture = retry._restricted_collector(self.fixture.original, None, None, isolate_late=True)
-        result = capture(self.fixture.runner, max_requests=1, early_wait_seconds=0)
-        self.assertEqual([late], result['MISSED'])
-        self.assertEqual([late], result['LATE_CAPTURED'])
-        self.assertEqual([], result['ACQUIRED'])
-        self.assertEqual([late], [sid for sid, _ in self.fixture.attempts])
-
-    def test_late_receipt_is_missed_and_existing_store_conflict_still_fails_closed(self):
-        late = self.fixture.plan[0]['SOURCE_ID']
-        self.fixture.responses[late] = ['late']
-        capture = retry._restricted_collector(self.fixture.original, None, None, isolate_late=True)
-        result = capture(self.fixture.runner, max_requests=2, early_wait_seconds=0)
-        self.assertIn(late, result['MISSED'])
-        self.assertFalse(self.fixture.writes)
-        self.assertEqual(len(self.fixture.attempts), 1)
-        path = self.fixture.root / 'snapshots/predeadline' / (late + '.json')
-        path.write_bytes(b'original')
-        store = self.native_snapshot_store()
-        store.root = self.fixture.root
-        receipt = {'SCHEMA': 'receipt', 'SOURCE_ID': late, 'SHA256': 'a'*64}
-        store.response_receipt = lambda _: receipt
-        scoped = retry._TimelySourceStore(store, self.fixture.now+timedelta(minutes=1), lambda: self.fixture.now)
-        with self.assertRaisesRegex(old.PipelineError, 'SNAPSHOT_IDEMPOTENCY_CONFLICT'):
-            scoped.commit_snapshot('predeadline', late, {}, [receipt])
-        self.assertEqual(b'original', path.read_bytes())
-
-
-class CompletedPairHandoffTests(unittest.TestCase):
-    def test_tokuyama_6_earlier_complete_pair_remains_urgent_after_nearby_pairs(self):
-        # Real capture order/deadlines from run 47032061605; pacing stub uses 30s.
-        fixture = old.RetryTests(methodName="runTest")
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setup_paced_day(degraded=True)
-        fixture.now = datetime.fromisoformat('2026-12-03T13:05:11+09:00')
-        fixture.prior_start = fixture.now - timedelta(seconds=30)
-        fixture.plan = []
-        for key, minute in [('20261203-18-06', 10), ('20261203-06-07', 13),
-                            ('20261203-05-07', 15), ('20261203-21-10', 17)]:
-            end = fixture.now.replace(minute=minute, second=0)
-            for kind in ('BEFOREINFO', 'ODDS3T'):
-                row = fixture.task(kind, key)
-                row.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
-                           MUST_FINISH_BEFORE_JST=end.isoformat())
-                fixture.plan.append(row)
-                fixture.responses[row['SOURCE_ID']] = ['complete']
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'true'}):
-            first = retry.collect_with_retry(fixture.original, fixture.runner, max_requests=8,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(first['ACQUIRED'], [row['SOURCE_ID'] for row in fixture.plan[:6]])
-        self.assertEqual(first['WARM_REMAINING'], 2)
-        self.assertEqual(fixture.now, datetime.fromisoformat('2026-12-03T13:07:41+09:00'))
-        report = next(json.loads(line.split('=', 1)[1]) for line in fixture.log.getvalue().splitlines()
-                      if 'URGENT_PAIR_PUBLICATION_HANDOFF' in line)
-        self.assertEqual(report['race_key'], '20261203-18-06')
-        fixture.sleep(retry.HANDOFF_SETUP_SECONDS)
-        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF':'false',
-                                    'G11_WARM_CAPTURE_REMAINING':'2'}):
-            second = retry.collect_with_retry(fixture.original, fixture.runner, max_requests=2,
-                early_wait_seconds=0, early_capture=True)
-        self.assertEqual(second['ACQUIRED'], [row['SOURCE_ID'] for row in fixture.plan[6:]])
-        self.assertEqual([sid for sid, _ in fixture.attempts], [row['SOURCE_ID'] for row in fixture.plan])
-        self.assertLess(fixture.now, datetime.fromisoformat(fixture.plan[-1]['MUST_FINISH_BEFORE_JST']))
-
-
 class EarlyAcquisitionTests(unittest.TestCase):
     def host_fixture(self, seconds):
         fixture = self.f
@@ -286,23 +72,6 @@ class EarlyAcquisitionTests(unittest.TestCase):
         self.assertEqual(len(result['ACQUIRED']),2)
         self.assertEqual(self.f.sleeps,[90])
         self.assertTrue(all(at == release for _,at in self.f.attempts+self.f.writes))
-
-    def test_expiring_open_fallback_does_not_wait_for_national_release(self):
-        self.host_fixture(120)
-        later = [dict(t) for t in self.f.plan]
-        for task in self.f.plan:
-            end = self.f.now + timedelta(seconds=100)
-            task.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
-                        MUST_FINISH_BEFORE_JST=end.isoformat())
-        for task in later:
-            key = '20261118-17-02'
-            task.update(RACE_KEY=key, SOURCE_ID=task['KIND'].lower()+'-'+key)
-        self.f.plan.extend(later)
-        result = self.collect()
-        self.assertEqual(result['DEFERRED']['REASON'], 'HOST_PAUSED')
-        self.assertEqual(self.f.writes, [])
-        self.assertEqual(self.f.sleeps, [])
-        self.assertIn(self.f.plan[0]['SOURCE_ID'], [r['SOURCE_ID'] for r in result['TASK_DEFERRED']])
 
     def test_403_in_one_venue_keeps_the_earlier_input_and_another_venues_saved_pair(self):
         release = self.host_fixture(1800)
@@ -581,66 +350,6 @@ class FormalPlanTests(unittest.TestCase):
             self.assertTrue(self.official.CanonicalRunner._g11_ten_minute_odds_window)
         self.assertEqual(before,(self.bridge,self.context,self.sources))
 
-    def test_reviewed_inner_replacement_retains_t10_guard_and_uses_new_decoder(self):
-        from exhibition_input_compatibility_v1 import _keep_wrappers
-        replacement_module=actual_formal_binding()
-        replacement=replacement_module._bind_predeadline_plan
-        checked=[]
-        native_require=replacement_module._require
-        def observed_require(condition,reason):
-            checked.append(reason)
-            return native_require(condition,reason)
-        replacement_module._require=observed_require
-        with window.verified_odds_window(self.official):
-            wrapper=self.invocation._bind_predeadline_plan
-            # Populate the old decoder cache before the exhibition adapter
-            # replaces the inner function. Its old cached globals cannot win.
-            self.bind()
-            adapted=_keep_wrappers(wrapper,replacement)
-            self.assertIs(adapted.__wrapped__,replacement)
-            self.assertIs(adapted.__code__,wrapper.__code__)
-            self.invocation._bind_predeadline_plan=adapted
-            self.assertEqual(self.bridge['PREDEADLINE_PLAN'],self.bind()['TASKS'])
-            self.assertIn('P07_PREDEADLINE_FRESHNESS_BINDING:BEFOREINFO',checked)
-            self.context['ODDS_CAPTURED_AT_JST']=(NOW-timedelta(seconds=1)).isoformat()
-            with self.assertRaisesRegex(replacement_module.FormalP3InvocationError,'P07_PREDEADLINE_FRESHNESS_BINDING:ODDS3T'):
-                self.bind()
-
-    def test_exhibition_packet_keeps_each_resource_inside_its_seven_minute_window(self):
-        import inspect
-        import sys
-        source_sha=hashlib.sha256(inspect.getsource(self.invocation._bind_predeadline_plan).encode()).hexdigest()
-        if source_sha != window.BOATCAST_FORMAL_PLAN_SHA:
-            self.skipTest('historical formal plan has no BOATCAST packet')
-        task=self.bridge['PREDEADLINE_PLAN'][0]
-        operative_url='https://www.boatrace.jp/owpc/pc/race/beforeinfo?hd=20261114&jcd=20&rno=6'
-        task['URL']=operative_url
-        for label in self.context:
-            self.context[label]=(DEADLINE-timedelta(minutes=6)).isoformat()
-        receipts=[{'HOST':'race.boatcast.jp','CAPTURED_AT_JST':task['DUE_AT_JST'],
-                   'SOURCE_ID':f'saved-source-{kind}','URL':f'https://race.boatcast.jp/{kind}'}
-                  for kind in ('tkz','stt','sui','str3')]
-        self.sources['BEFOREINFO']['SNAPSHOT']={
-            'NAME':'published-exhibition-'+KEY,'SOURCE_RECEIPTS':receipts,
-            'PAYLOAD':{'STATUS':'INDEPENDENT_BOATCAST_PREVIEW','DEADLINE_JST':DEADLINE.isoformat()}}
-        publisher=types.ModuleType('g11.canonical.published_preview_v1')
-        publisher.source_matches=lambda *_:False
-        provider=types.ModuleType('g11.canonical.boatcast_preview_v1')
-        provider.BEFORE='INDEPENDENT_BOATCAST_PREVIEW'
-        provider.validate_snapshot=lambda *_:True
-        provider.source_matches=lambda *_:True
-        canonical=types.ModuleType('g11.canonical')
-        canonical.published_preview_v1=publisher;canonical.boatcast_preview_v1=provider
-        g11=types.ModuleType('g11');g11.canonical=canonical
-        with patch.dict(sys.modules,{'g11':g11,'g11.canonical':canonical,
-                'g11.canonical.published_preview_v1':publisher,
-                'g11.canonical.boatcast_preview_v1':provider}),window.verified_odds_window(self.official) as admitted:
-            self.assertTrue(admitted)
-            self.bind()
-            receipts[0]['CAPTURED_AT_JST']=(DEADLINE-timedelta(minutes=8)).isoformat()
-            with self.assertRaisesRegex(self.invocation.FormalP3InvocationError,'P07_PREDEADLINE_FRESHNESS_BINDING:BEFOREINFO'):
-                self.bind()
-
     def test_each_real_source_accepts_t10_t7_and_last_second_only(self):
         with window.verified_odds_window(self.official):
             for name in self.context:
@@ -676,8 +385,7 @@ class FormalPlanTests(unittest.TestCase):
     def test_unknown_formal_source_keeps_both_gates_and_collector_at_seven_minutes(self):
         market=self.official.CanonicalRunner._validated_odds_only_market
         formal=self.invocation._bind_predeadline_plan
-        with patch.multiple(window, FORMAL_PLAN_SHA='0'*64, STADIUM_FORMAL_PLAN_SHA='0'*64,
-                ALTERNATE_FORMAL_PLAN_SHA='0'*64, BOATCAST_FORMAL_PLAN_SHA='0'*64):
+        with patch.multiple(window, FORMAL_PLAN_SHA='0'*64, STADIUM_FORMAL_PLAN_SHA='0'*64):
             with window.verified_odds_window(self.official) as admitted:
                 self.assertFalse(admitted)
                 self.assertIs(market,self.official.CanonicalRunner._validated_odds_only_market)

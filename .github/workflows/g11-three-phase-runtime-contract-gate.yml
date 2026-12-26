@@ -25,241 +25,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  exhibition-today-frozen-input:
-    if: github.event_name == 'pull_request' && (github.head_ref == 'codex/exhibition-today-input-20261127' || github.head_ref == 'codex/independent-fallback-stop-20261127' || github.head_ref == 'codex/independent-original-stop-20261127')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    timeout-minutes: 20
-    env:
-      G11_EXHIBITION_CANDIDATE_DIR: ${{ github.workspace }}/.g11-exhibition-candidate
-      G11_EXHIBITION_FROZEN_DIR: ${{ github.workspace }}/.g11-exhibition-frozen
-      G11_REQUIRE_INDEPENDENT_ORIGINAL_TESTS: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
-    steps:
-      - name: Checkout reviewed public input compatibility
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Audit public transport surface before private checkouts
-        run: python3 scripts/audit_public_surface.py
-      - name: Checkout exact exhibition candidate for offline input verification
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
-          ref: 614905a4001d6f4392ece21f49a30b3b4991581c
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
-          path: .g11-exhibition-candidate
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Checkout exact currently frozen predictor source for offline verification
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
-          ref: 6797fa3205f62e0f969b0d76b5612aeb556802fe
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
-          path: .g11-exhibition-frozen
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.12'
-      - name: Install offline HTML parser dependency
-        run: python3 -m pip install --disable-pip-version-check --no-input 'lxml==6.1.1'
-      - name: Verify exact source identities and dependency-free entrypoints
-        run: |
-          set -euo pipefail
-          test "$(git -C .g11-exhibition-candidate rev-parse HEAD)" = '614905a4001d6f4392ece21f49a30b3b4991581c'
-          test "$(git -C .g11-exhibition-frozen rev-parse HEAD)" = '6797fa3205f62e0f969b0d76b5612aeb556802fe'
-          python3 -S -m compileall -q scripts/exhibition_input_compatibility_v1.py scripts/daily_predeadline_authority_recovery_v1.py
-      - name: Verify full historical candidate authority and source scope
-        working-directory: .g11-exhibition-candidate
-        env:
-          PYTHONPATH: .
-        run: python3 tools/verify_p3_original_input_runtime_patch_v1.py
-      - name: Verify immutable raw exhibition transport and unchanged predictors offline
-        working-directory: .g11-exhibition-candidate
-        run: >-
-          python3 -m unittest -q
-          g11.canonical.test_boatcast_preview_v1
-          g11.canonical.test_exhibition_third_routing_v1
-          g11.canonical.test_boatcast_preview_admission_v1
-          g11.canonical.test_p3_boatcast_preview_transport_v1
-          tests.test_exhibition_third_source_authority_v1
-          tests.test_exhibition_third_source_scope_v1
-          g11.canonical.test_fun_original_display_v1
-          g11.canonical.test_published_preview_v1
-          g11.canonical.test_p3_published_preview_admission_v1
-          g11.canonical.test_live_source_failover_v1
-          g11.canonical.test_venue_market_v1
-          g11.canonical.test_boatcast_market_v1
-          g11.canonical.test_shared_original_display_v1
-          g11.canonical.test_shared_original_display_research_v1
-          g11.canonical.test_stadium_original_display_v1
-          g11.growth_p3.v1_1.test_official_display_tickets_v1
-          g11.growth_p3.v1_1.test_published_preview_true_input_v1
-          tests.test_p3_original_display_forward_v1
-          g11.wild_pack.v1.test_runtime_orchestrator_v1
-          g11.wild_pack.v1.test_alternate_bet_odds_v1
-          g11.wild_pack.v1.test_bet_oos_collection_v1
-          g11.relay.test_predeadline_nowait_v1
-          g11.relay.test_verified_venue_live_v1
-      - name: Verify formal admission and invocation evidence
-        working-directory: .g11-exhibition-candidate
-        run: |
-          set -euo pipefail
-          python3 p3/formal_input_admission/v1/audit/formal_input_admission_static_auditor_v1.py \
-            --verify-evidence p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_EVIDENCE_V1.json \
-            --verify-readback p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-          python3 p3/formal_invocation_adapter/v1/audit/formal_p3_invocation_adapter_static_auditor_v1.py \
-            --verify-evidence p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_EVIDENCE_V1.json \
-            --verify-readback p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-      - name: Verify next-MORNING authority without promoting or rewriting existing days
-        working-directory: .g11-exhibition-candidate
-        run: >-
-          python3 -m unittest -q
-          g11.growth_p3.v1_1.test_true_ai_variable_points_v1
-          g11.growth_p3.v1_1.test_true_ai_live_isolation_v1
-          g11.relay.test_daily_runtime_authority_v1
-          g11.relay.test_v1
-          g11.relay.test_night_transport_finance_v1
-          g11.relay.test_final_bet_accounting_v1
-          g11.canonical.test_public_app_feed_abeken_score_authority
-          g11.relay.test_v53_final_authority_v1
-      - name: Verify bounded overlay and unchanged frozen consumers using local raw fixtures
-        env:
-          PYTHONPATH: scripts
-        run: >-
-          python3 -m unittest -v
-          test_exhibition_input_compatibility_v1
-          test_p3_motor_comment_display_v1
-          test_exhibition_today_frozen_consumers_v1
-          test_independent_fallback_v1
-          test_independent_fallback_integration_v1
-          test_independent_original_display_v1
-      - name: Verify current-source morning and early-acquisition compatibility
-        env:
-          PYTHONPATH: .g11-exhibition-candidate:scripts
-          G11_RETRY_SOURCE_ROOT: .g11-exhibition-candidate
-        run: >-
-          python3 -m unittest -q
-          test_morning_source_receipt_limit_v1
-          test_morning_race_isolation_v1
-          test_optional_display_isolation_v1
-          test_predeadline_content_retry_v1
-          test_predeadline_capture_window_v1
-      - name: Verify existing frozen runtime recovery and isolation
-        env:
-          PYTHONPATH: .g11-exhibition-frozen:scripts
-          G11_ISOLATION_SOURCE_DIR: .g11-exhibition-frozen
-          G11_SAVED_PROJECTOR_SOURCE_ROOT: .g11-exhibition-frozen
-          G11_PRIVATE_INTEGRATION_TESTS: 'true'
-        run: >-
-          python3 -m unittest -q
-          test_predeadline_race_isolation_v1
-          test_daily_predeadline_authority_recovery_v1
-          test_research_state_isolation_v1
-          test_critical_saved_publication_v1
-      - name: Record saved-input-only validation
-        run: |
-          echo 'TODAY_EXHIBITION_INPUT_OVERLAY=OFFLINE_CONTRACT_PASS'
-          echo 'OFFICIAL_SITE_REQUESTS=0'
-          echo 'FROZEN_SOURCE_AND_MODEL_FILES_CHANGED=0'
-          echo 'MORNING_AUTHORITY_REWRITTEN=false'
-  exhibition-input-candidate:
-    if: github.event_name == 'pull_request' && github.head_ref == 'codex/exhibition-third-source-20261127'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    timeout-minutes: 20
-    env:
-      EXHIBITION_PRIVATE_SOURCE_SHA: 614905a4001d6f4392ece21f49a30b3b4991581c
-      PYTHONDONTWRITEBYTECODE: '1'
-    steps:
-      - name: Checkout public exhibition contracts
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Audit public surface before reading private source
-        run: python3 scripts/audit_public_surface.py
-      - name: Checkout immutable exhibition source with historical proof
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
-          ref: ${{ env.EXHIBITION_PRIVATE_SOURCE_SHA }}
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
-          path: .g11-exhibition-candidate
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.12'
-      - name: Install offline contract dependency
-        run: python3 -m pip install --disable-pip-version-check --no-input 'lxml==6.1.1'
-      - name: Verify exact candidate and historical source scope
-        working-directory: .g11-exhibition-candidate
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${EXHIBITION_PRIVATE_SOURCE_SHA}"
-          PYTHONPATH=. python3 tools/verify_p3_original_input_runtime_patch_v1.py
-      - name: Verify immutable raw exhibition transport and unchanged predictors offline
-        working-directory: .g11-exhibition-candidate
-        run: >-
-          python3 -m unittest -q
-          g11.canonical.test_boatcast_preview_v1
-          g11.canonical.test_exhibition_third_routing_v1
-          g11.canonical.test_boatcast_preview_admission_v1
-          g11.canonical.test_p3_boatcast_preview_transport_v1
-          tests.test_exhibition_third_source_authority_v1
-          tests.test_exhibition_third_source_scope_v1
-          g11.canonical.test_fun_original_display_v1
-          g11.canonical.test_published_preview_v1
-          g11.canonical.test_p3_published_preview_admission_v1
-          g11.canonical.test_live_source_failover_v1
-          g11.canonical.test_shared_original_display_v1
-          g11.canonical.test_shared_original_display_research_v1
-          g11.canonical.test_stadium_original_display_v1
-          g11.growth_p3.v1_1.test_official_display_tickets_v1
-          g11.growth_p3.v1_1.test_published_preview_true_input_v1
-          tests.test_p3_original_display_forward_v1
-          g11.wild_pack.v1.test_runtime_orchestrator_v1
-          g11.wild_pack.v1.test_alternate_bet_odds_v1
-          g11.wild_pack.v1.test_bet_oos_collection_v1
-          g11.relay.test_predeadline_nowait_v1
-          g11.relay.test_verified_venue_live_v1
-      - name: Verify formal admission and invocation evidence
-        working-directory: .g11-exhibition-candidate
-        run: |
-          set -euo pipefail
-          python3 p3/formal_input_admission/v1/audit/formal_input_admission_static_auditor_v1.py \
-            --verify-evidence p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_EVIDENCE_V1.json \
-            --verify-readback p3/formal_input_admission/v1/evidence/FORMAL_INPUT_ADMISSION_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-          python3 p3/formal_invocation_adapter/v1/audit/formal_p3_invocation_adapter_static_auditor_v1.py \
-            --verify-evidence p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_EVIDENCE_V1.json \
-            --verify-readback p3/formal_invocation_adapter/v1/evidence/FORMAL_P3_INVOCATION_ADAPTER_STATIC_AUDIT_READBACK_VERIFICATION_V1.json
-      - name: Verify next-MORNING authority without promoting or rewriting existing days
-        working-directory: .g11-exhibition-candidate
-        run: >-
-          python3 -m unittest -q
-          g11.growth_p3.v1_1.test_true_ai_variable_points_v1
-          g11.growth_p3.v1_1.test_true_ai_live_isolation_v1
-          g11.relay.test_daily_runtime_authority_v1
-          g11.relay.test_v1
-          g11.relay.test_night_transport_finance_v1
-          g11.relay.test_final_bet_accounting_v1
-          g11.canonical.test_public_app_feed_abeken_score_authority
-          g11.relay.test_v53_final_authority_v1
-      - name: Verify public isolation against the immutable exhibition candidate
-        env:
-          G11_ISOLATION_SOURCE_DIR: .g11-exhibition-candidate
-          PYTHONPATH: scripts
-        run: python3 -m unittest test_predeadline_race_isolation_v1 -q
-      - name: Record bounded exhibition validation
-        run: |
-          echo 'EXHIBITION_INPUT_CANDIDATE=OFFLINE_CONTRACT_PASS'
-          echo 'LIVE_SOURCE_POLLING=0'
-          echo 'PRODUCTION_WRITES=0'
-          echo 'CURRENT_DAILY_AUTHORITY_CHANGED=false'
   predeadline-saved-input-health-nov17:
     if: github.event_name == 'pull_request' && github.head_ref == 'codex/predeadline-operation-health-20261117'
     runs-on: ubuntu-24.04
@@ -902,22 +667,7 @@ jobs:
       - name: Verify complete encrypted checkpoints and LIVE publication priority
         env:
           G11_REQUIRE_ENCRYPTION_TESTS: "1"
-        run: >-
-          python3 -m unittest discover -s scripts -p test_predeadline_latency_v1.py -v
-
-      - name: Verify complete compact publication and cancelled-run recovery
-        env:
-          G11_REQUIRE_ENCRYPTION_TESTS: "1"
-          PYTHONPATH: scripts
-        run: >-
-          python3 -m unittest -v
-          test_compact_publication_checkpoint_v1
-          test_compact_runtime_recovery_v1
-          test_compact_cancel_recovery_v1
-          test_compact_warm_recovery_v1
-          test_compact_warm_stage_v1
-          test_wild4_compact_transport_v1
-          test_warm_publication_orchestrator_v1
+        run: python3 -m unittest discover -s scripts -p test_predeadline_latency_v1.py -v
 
       - name: Verify November 8 short LIVE cycle and saved-only retries
         run: python3 -m unittest discover -s scripts -p test_predeadline_fast_lane_v1.py -v
@@ -954,7 +704,6 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p test_critical_formal_lock_scope_v1.py -v
           python3 -m unittest discover -s scripts -p test_predeadline_input_health_v1.py -v
-          python3 -m unittest discover -s scripts -p test_predeadline_capture_diagnostics_v1.py -v
           python3 -m unittest discover -s scripts -p test_live_refusal_recovery_v1.py -v
           python3 -m unittest discover -s scripts -p test_postprocess_delivery_v1.py -v
           python3 -m unittest discover -s scripts -p test_predeadline_refusal_evidence_v1.py -v
@@ -975,12 +724,6 @@ jobs:
             python3 -m unittest -v "${module}"
           done
           python3 -m unittest discover -s ../scripts -p test_predeadline_race_isolation_v1.py -q
-
-      - name: Verify sealed NIGHT confidence readback without fitting or publication
-        env:
-          PYTHONPATH: .g11-private:scripts
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -m unittest -v test_verify_m1_night_readback_v1
 
       - name: Verify isolated continuation and delivery guards
         env:
@@ -1126,14 +869,6 @@ jobs:
             scripts/test_wild4_publication_continuity_v1.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Checkout the reviewed pre-warm transport baseline
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: 0634adb64f933439ca0cd65c3f15e7d733db95af
-          path: .g11-warm-transport-baseline
-          sparse-checkout: .github/workflows/g11-wild4-shadow-lock-only.yml
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
       - name: Verify input-context rejection and next-run immutable ledger continuity
         env:
           WILD4_WORKFLOW_PATH: .g11-context-guard/.github/workflows/g11-wild4-shadow-lock-only.yml
@@ -1143,44 +878,20 @@ jobs:
           from pathlib import Path
           caller=Path('.github/workflows/g11-morning-odds-footprint-4bet-shadow-v1.yml').read_text()
           worker=Path('.g11-context-guard/.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert caller.count('uses: tatsuuut/-g11-official-data-relay/.github/workflows/g11-wild4-shadow-lock-only.yml@59776346e65a447e8e5b6d6b198248ef3dd9a26b') == 1
+          assert 'g11-wild4-shadow-lock-only.yml@3e9252e8b08fa0c63344d826e1db4adb3e8b328a' in caller
           assert '.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8' in worker
-          # Compare the frozen worker after removing the exact reviewed additions.
+          # The live workflow may add only the reviewed read-only dependency step.
           import hashlib
-          warm_current=Path('.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert hashlib.sha256(warm_current.encode()).hexdigest() == '569b958d4f86bc798adfa5f79c80223b295bad894d91c8ccfeef350686e3b4be'
-          new_action='uses: tatsuuut/-g11-official-data-relay/.github/actions/g11-public-python@2d635e4c5311ef37ed5db99aff51415acfbf94e8'
-          old_action='uses: tatsuuut/-g11-official-data-relay/.github/actions/g11-public-python@e209d6f16ea046527e8571aeb7b5ec8d2de3622a'
-          assert warm_current.count(new_action) == 1
-          # Only the verified public-environment action pin may differ from the frozen worker.
-          warm_current=warm_current.replace(new_action, old_action)
-          assert '.github/actions/g11-public-python@e209d6f16ea046527e8571aeb7b5ec8d2de3622a' in warm_current
-          assert hashlib.sha256(warm_current.encode()).hexdigest() == '001f71c6b09f4b689221de0b179c14f7461c7b386d160638cf181202e6fab912'
-          # Preserve the previous exact historical comparison in full, then
-          # separately bind the reviewed warm transport to its immutable SHA.
-          current=Path('.g11-warm-transport-baseline/.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert hashlib.sha256(current.encode()).hexdigest() == '4e157c133856a415e5c9e8880c754921991056c4628041a3f75a4317502c3a5c'
+          current=Path('.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
           assert hashlib.sha256(worker.encode()).hexdigest() == 'b9755c0b5690d16f8d8a45f0ae5493084bcf8c19470bc92397e305152d05c045'
-          # Admit the exact owner-authorized candidate command, while every
-          # existing prediction, LOCK, promotion and learning body stays frozen.
-          owner_start=current.index("      - name: Apply the owner's named seed2 retirement after verified completed NIGHT\n")
-          owner_end=current.index('      - name:',owner_start+10)
-          assert hashlib.sha256(current[owner_start:owner_end].encode()).hexdigest() == '2cf50a53f4a27cf4986163faed91bca061e025c5f41e7ff24b1ec31897c055d6'
-          current=current[:owner_start]+current[owner_end:]
-          owner_entry=',"g11/wild_pack/v1/goripan_owner_retirement_20261127.py":"e2a86a5a782161f7b86b267893bada9b18a4f615e85725b7e49a2f01e77bb0c1"'
-          assert current.count(owner_entry)==1
-          current=current.replace(owner_entry,'')
-          owner_source='b575480a4b452b57e663cd27d871c234f10cfa41'
-          assert current.count(owner_source)==3
-          current=current.replace(owner_source,'7faaacfec8a8643a588af7e23d062fc787ba24b8')
           # Admit only these exact reviewed alternate input transport additions.
           alternate_start=current.index('      - name: Detect retained live alternate market quotes\n')
           alternate_end=current.index('      - name: Check for a matching unexpired official odds packet\n',alternate_start)
-          assert hashlib.sha256(current[alternate_start:alternate_end].encode()).hexdigest() == '546e134063b0af157bd10e30550f6197727fd3f515ae611ba1375df5e9003997'
+          assert hashlib.sha256(current[alternate_start:alternate_end].encode()).hexdigest() == '19bc1d73450b93642d6aa6d7ff440ddf7df1985dc53387cbc97449925e1501a4'
           current=current[:alternate_start]+current[alternate_end:]
           alternate_start=current.index("          alternate_path=pathlib.Path(os.environ['RUNNER_TEMP'])/'alternate-wild4-odds.json'\n")
           alternate_end=current.index("          print('WILD4_VERIFIED_INPUT_UNION='",alternate_start)
-          assert hashlib.sha256(current[alternate_start:alternate_end].encode()).hexdigest() == '4e8f8693dc8381eceda2801efb95c9706791b0a027b65671ffeef504b758c988'
+          assert hashlib.sha256(current[alternate_start:alternate_end].encode()).hexdigest() == '3e64073d734525c7222831cd9b1950819cf2ec32333930e77e96d9929661276e'
           current=current[:alternate_start]+current[alternate_end:]
           start=current.index('      - name: Checkout pinned optional player context transport\n')
           end=current.index('      - name: Checkout notification input reader only\n',start)

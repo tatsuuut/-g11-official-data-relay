@@ -6,7 +6,6 @@ identity, immutable saves and cutoff guards keep their original authority.
 """
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from functools import wraps
 import hashlib
 import inspect
 
@@ -15,8 +14,6 @@ CAPTURE_MINUTES = 10
 ODDS_WINDOW_SHA = '7c018b903107ce8ca44eac3224dfc756c12f230ebecd7d41dfc1362bbe799344'
 FORMAL_PLAN_SHA = '8c9d2dc0ffd441dc530bbe7832511f47f274e36778b5be1361e9d87a2eac5344'
 STADIUM_FORMAL_PLAN_SHA = '4fae2103ef5b229ffaec22c32629822281d373f120a1d8d75c9cad8d9863fdac'
-ALTERNATE_FORMAL_PLAN_SHA = '0a9f9f9b650292893a2499ee47b8d7eac9557f0ae9b00c93e775ed69940a8b73'
-BOATCAST_FORMAL_PLAN_SHA = '80dff1a35f8a83275d388d36632c1d38ed7dd8106a0170bad40100113bc209bd'
 AVAILABILITY_WINDOW_SHA = '4d36e7826f48db78fd4dd2b47aa445d3bae24f4b87bff4a02a15538e8cccba4d'
 
 
@@ -55,8 +52,7 @@ def verified_odds_window(official):
         return
     plan_sha = hashlib.sha256(inspect.getsource(original_plan).encode()).hexdigest()
     if (hashlib.sha256(inspect.getsource(original).encode()).hexdigest() != ODDS_WINDOW_SHA
-            or plan_sha not in (FORMAL_PLAN_SHA, STADIUM_FORMAL_PLAN_SHA,
-                                ALTERNATE_FORMAL_PLAN_SHA, BOATCAST_FORMAL_PLAN_SHA)
+            or plan_sha not in (FORMAL_PLAN_SHA, STADIUM_FORMAL_PLAN_SHA)
             or (availability is not None and (original_availability is None
                 or hashlib.sha256(inspect.getsource(original_availability).encode()).hexdigest()
                     != AVAILABILITY_WINDOW_SHA))):
@@ -69,23 +65,10 @@ def verified_odds_window(official):
         '_require(due <= captured < deadline, "ODDS_ONLY_CAPTURE_WINDOW")',
         '_require(_captured_in_window(due, deadline, captured), "ODDS_ONLY_CAPTURE_WINDOW")',
     )], {'_captured_in_window': captured_in_window})
-    def compile_plan(function):
-        source_sha = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
-        if source_sha not in (FORMAL_PLAN_SHA, STADIUM_FORMAL_PLAN_SHA,
-                              ALTERNATE_FORMAL_PLAN_SHA, BOATCAST_FORMAL_PLAN_SHA):
-            raise ValueError('EARLY_CAPTURE_FORMAL_PLAN_SOURCE_CHANGED')
-        return replace_pinned(function, source_sha, [(
-            'and due <= captured < deadline,',
-            'and _captured_in_window(due, deadline, captured),',
-        )], {'_captured_in_window': captured_in_window})
-    compiled_plans = {}
-    @wraps(original_plan)
-    def adapted_plan(*args, **kwargs):
-        # Retain the T10 guard when the approved input overlay transplants
-        # the reviewed plan decoder beneath this existing wrapper.
-        if original_plan not in compiled_plans:
-            compiled_plans[original_plan] = compile_plan(original_plan)
-        return compiled_plans[original_plan](*args, **kwargs)
+    adapted_plan = replace_pinned(original_plan, plan_sha, [(
+        'and due <= captured < deadline,',
+        'and _captured_in_window(due, deadline, captured),',
+    )], {'_captured_in_window': captured_in_window})
     adapted_availability = None
     if original_availability is not None:
         adapted_availability = replace_pinned(original_availability, AVAILABILITY_WINDOW_SHA, [(

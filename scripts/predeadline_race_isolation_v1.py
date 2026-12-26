@@ -7,7 +7,6 @@ ST remains unsupported where the unchanged engine requires a numeric value.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from functools import wraps
 import hashlib
 import inspect
 import json
@@ -20,24 +19,16 @@ import subprocess
 
 COLLECT_SHA = 'a1d5c2166a4e305825d593f6f48ffa76717bc5998226d5522eb0bde38ff6e42b'
 BET_HANDOFF_SHA = 'ed14b607cb6b590be3a03eff2d08ddc153bc204df6d8ef6c32feffe731adedd6'
-# This exact collector can consume a shared, raw-verified exhibition snapshot.
-# It never requests a source; existing frozen collectors remain admitted below.
-SHARED_EXHIBITION_COLLECT_SHA = 'f9e04b429b46285f1042e86927bbbbaad314e2554b99b4722cb53af0e3b701de'
 # Preserve today's frozen functions alongside the reviewed withdrawal guards.
 COLLECT_SHAS = frozenset({
     COLLECT_SHA,
     '030e03f3a70cbaa5101c1c123f33708e75d4b28fb9d4d5408518393238ebe1fb',
-    SHARED_EXHIBITION_COLLECT_SHA,
 })
 BET_HANDOFF_SHAS = frozenset({
     BET_HANDOFF_SHA,
     '7ee0f00a7062ac524865b3a6cdd0af3b8d94ceea5bf5156a96f4e9e7efe9443e',
 })
 DISPLAY_SHA = '69c84eb70e24ca43e3ca46aa987b3cdd2db965b3884a97a084bd61ad8efa896d'
-# The shared reader already isolates each retained capture and never fetches.
-# Retain the historical network reader's exact patch for frozen daily runtimes.
-SHARED_DISPLAY_SHA = 'd1b4d9435fd0cdec26d8e99fa58713da6942bc8e0c1341ba9193596bafcf74fc'
-DISPLAY_SHAS = frozenset({DISPLAY_SHA, SHARED_DISPLAY_SHA})
 
 
 def _replace(source, before, after):
@@ -56,17 +47,6 @@ def _compile(function, expected, transform, additions=None):
     exec(compile(textwrap.dedent(transform(source)), function.__code__.co_filename,
                  'exec'), namespace)
     return namespace[function.__name__]
-
-
-def _collector_wrapper(function, additions):
-    """Keep per-race isolation around a reviewed input decoder transplant."""
-    compiled = {function: _compile(function, COLLECT_SHAS, _collect_source, additions)}
-    @wraps(function)
-    def collect(*args, **kwargs):
-        if function not in compiled:
-            compiled[function] = _compile(function, COLLECT_SHAS, _collect_source, additions)
-        return compiled[function](*args, **kwargs)
-    return collect
 
 
 def _report(target, attempted, written, failures):
@@ -127,8 +107,6 @@ def _handoff_source(source):
 
 
 def _display_source(source):
-    if hashlib.sha256(source.encode()).hexdigest() == SHARED_DISPLAY_SHA:
-        return source
     return _replace(source,
         '        audit = build_capture_audit(\n'
         '            store, race_key, parsed, raw_sha, captured, url\n'
@@ -154,15 +132,14 @@ def isolate_predeadline_inputs():
         return
     originals = (wild._collect_pre_race_packets, wild.run_predeadline, display.capture_due)
     try:
-        collector = _collector_wrapper(originals[0], {
+        collector = _compile(originals[0], COLLECT_SHAS, _collect_source, {
             '_isolated_input_errors': (wild.pre_position.PreRacePositionError,
                 wild.WildRuntimeOrchestratorError, official.PipelineError),
             '_isolation_report': _report,
         })
         handoff = _compile(originals[1], BET_HANDOFF_SHAS, _handoff_source,
-                           {'_collect_pre_race_packets': lambda *args, **kwargs:
-                               wild._collect_pre_race_packets(*args, **kwargs)})
-        capture = _compile(originals[2], DISPLAY_SHAS, _display_source)
+                           {'_collect_pre_race_packets': collector})
+        capture = _compile(originals[2], DISPLAY_SHA, _display_source)
     except RuntimeError as exc:
         # Unknown future sources retain their own semantics; never claim a patch
         # was applied and never block canonical acquisition for an optional fix.
@@ -177,7 +154,7 @@ def isolate_predeadline_inputs():
         wild._collect_pre_race_packets, wild.run_predeadline, display.capture_due = originals
 
 
-def followup_odds(morning, critical, load_snapshot, now, early_sent, *, recheck_alternate=None):
+def followup_odds(morning, critical, load_snapshot, now, early_sent):
     """Select saved, unexpired odds not covered by an accepted early handoff."""
     day = now.date().isoformat()
     if morning.get('OPERATIONAL_DATE_JST') != day or now.utcoffset() is None:
@@ -207,28 +184,12 @@ def followup_odds(morning, critical, load_snapshot, now, early_sent, *, recheck_
         if now >= deadline:
             continue
         verified = load_snapshot(name)
-        alternate = False
-        if verified is None and recheck_alternate is not None:
-            try:
-                verified = recheck_alternate(key, deadline)
-            except (OSError, KeyError, TypeError, ValueError) as error:
-                print('G11_FOLLOWUP_ALTERNATE_REJECTED=' + json.dumps({
-                    'race_key': key, 'error_type': type(error).__name__}, sort_keys=True), file=sys.stderr)
-                continue
-            alternate = verified is not None
         if verified is None:
             continue
         payload = verified['SNAPSHOT']['PAYLOAD']
         if (payload.get('RACE_KEY') != key or payload.get('KIND') != 'ODDS3T'
-                or (not alternate and payload.get('STATUS') != 'PREDEADLINE_SOURCE_COMPLETE')):
+                or payload.get('STATUS') != 'PREDEADLINE_SOURCE_COMPLETE'):
             raise ValueError('FOLLOWUP_SNAPSHOT_BINDING')
-        if alternate:
-            receipt = verified['MARKET_RECEIPT']
-            if (receipt.get('HOST') != payload.get('PUBLISHER')
-                    or receipt.get('CAPTURED_AT_JST') != payload.get('CAPTURED_AT_JST')
-                    or re.fullmatch(r'[a-f0-9]{64}', str(verified.get('SNAPSHOT_SHA256'))) is None
-                    or re.fullmatch(r'[a-f0-9]{64}', str(receipt.get('SHA256'))) is None):
-                raise ValueError('FOLLOWUP_ALTERNATE_RECEIPT_BINDING')
         captured = datetime.fromisoformat(payload['CAPTURED_AT_JST'])
         if captured.utcoffset() is None or not captured <= now < deadline:
             raise ValueError('FOLLOWUP_SNAPSHOT_TIME')
@@ -361,23 +322,13 @@ def _handoff_main():
         if not (root/'store/snapshots/predeadline'/f'{name}.json').is_file():
             return None
         return store.load_verified_snapshot('predeadline', name)
-    def alternate(key, deadline):
-        if not (root/'store/snapshots/predeadline'/('venue-market-' + key + '.json')).is_file():
-            return None
-        from g11.canonical import venue_market_v1 as markets, published_preview_v1 as preview
-        checked = markets.recheck(store, key, deadline, preview.race_roster(morning, key))
-        receipts = [receipt for receipt in checked['SNAPSHOT']['SOURCE_RECEIPTS']
-                    if markets.source_matches(receipt, key)]
-        if len(receipts) != 1:
-            raise ValueError('FOLLOWUP_ALTERNATE_PRINCIPAL_RECEIPT')
-        return {**checked, 'MARKET_RECEIPT': receipts[0]}
     critical = metadata.get('CRITICAL', {})
     if os.environ.get('G11_WARM_FOLLOWUP') == 'success':
         first = json.loads((Path(os.environ['GITHUB_WORKSPACE']) /
             '.relay-output/first-critical-result.json').read_bytes())['CRITICAL']
         critical = first_handoff_boundary(first, critical, args.operational_date, os.environ['GITHUB_RUN_ID'])
     rows = followup_odds(morning, critical, load, now,
-                         args.early_sent == 'true', recheck_alternate=alternate)
+                         args.early_sent == 'true')
     rows = without_published_goripan(rows, args.operational_date)
     print('G11_WILD4_FOLLOWUP_INPUTS=' + json.dumps(rows, sort_keys=True))
     dispatch_followup(rows, args.operational_date, os.environ.get('GITHUB_OUTPUT'))
@@ -386,6 +337,4 @@ def _handoff_main():
 
 if __name__ == '__main__':
     raise SystemExit(_handoff_main())
-
-
 

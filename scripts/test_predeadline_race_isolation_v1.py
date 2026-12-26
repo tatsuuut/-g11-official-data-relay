@@ -7,7 +7,6 @@ import ast
 import contextlib
 from datetime import datetime, timedelta
 import hashlib
-import inspect
 import io
 import json
 import os
@@ -101,7 +100,6 @@ class IsolationTest(unittest.TestCase):
         self.modules = patch.dict(sys.modules, {'g11.canonical.official_pipeline': self.official})
         self.modules.start(); self.addCleanup(self.modules.stop)
         ns = {'Path': Path, 'datetime': Clock, 'JST': JST, '_require': require,
-            'WildRuntimeOrchestratorError': GateError,
             '_true_ai_day_root': lambda *_: self.root/'features',
             '_load_manifest_artifact': lambda _: ({'ARTIFACT_SHA256': 'b'*64}, {
                 'SCHEMA': 'G11_TRUE_AI_MORNING_FEATURE_BATCH_V1',
@@ -164,113 +162,6 @@ class IsolationTest(unittest.TestCase):
         for key in expected: self.packet(key).unlink()
         self.collect(self.root, BASE.date())
         self.assertEqual(expected, {key: self.packet(key).read_bytes() for key in expected})
-
-    def test_shared_exhibition_collector_keeps_both_frozen_source_versions(self):
-        self.assertTrue({adapter.COLLECT_SHA,
-            '030e03f3a70cbaa5101c1c123f33708e75d4b28fb9d4d5408518393238ebe1fb',
-            adapter.SHARED_EXHIBITION_COLLECT_SHA} <= adapter.COLLECT_SHAS)
-
-    def test_reviewed_collector_transplant_keeps_per_race_isolation_and_new_globals(self):
-        from exhibition_input_compatibility_v1 import _keep_wrappers
-        additions={'_isolated_input_errors':(InputError,GateError),
-                   '_isolation_report':lambda *args:self.reports.append(args)}
-        wrapped=adapter._collector_wrapper(self.original,additions)
-        wrapped(self.root,BASE.date())  # Populate the frozen-function cache.
-        self.packet(GOOD).unlink()
-        used=[]
-        namespace=dict(self.original.__globals__)
-        def new_predict(*args):
-            used.append(args[1])
-            return self.predict(*args)
-        namespace['pre_position']=types.SimpleNamespace(predict_live=new_predict)
-        replacement=types.FunctionType(self.original.__code__,namespace,self.original.__name__)
-        transplanted=_keep_wrappers(wrapped,replacement)
-        self.assertIs(transplanted.__wrapped__,replacement)
-        self.assertIs(wrapped.__wrapped__,self.original)
-        self.assertTrue(transplanted(self.root,BASE.date()))
-        self.assertEqual([BAD,GOOD],used)
-        self.assertFalse(self.packet(BAD).exists())
-        self.assertTrue(self.packet(GOOD).exists())
-        self.assertEqual(self.reports[-1][3],[{'RACE_KEY':BAD,'REASON':'RUNTIME_START_TIMING'}])
-
-    def test_precompiled_handoff_resolves_current_same_module_collector(self):
-        self.official.PipelineError=GateError
-        wild=types.ModuleType('g11.wild_pack.v1.runtime_orchestrator_v1')
-        wild._collect_pre_race_packets=self.original
-        wild.run_predeadline=self.ns['run_predeadline']
-        wild.pre_position=types.SimpleNamespace(PreRacePositionError=InputError)
-        wild.WildRuntimeOrchestratorError=GateError
-        display=types.ModuleType('g11.canonical.original_display_shadow')
-        display.capture_due=lambda *_:None
-        canonical=types.ModuleType('g11.canonical')
-        canonical.official_pipeline=self.official
-        canonical.original_display_shadow=display
-        version=types.ModuleType('g11.wild_pack.v1');version.runtime_orchestrator_v1=wild
-        pack=types.ModuleType('g11.wild_pack');pack.v1=version
-        g11=types.ModuleType('g11');g11.canonical=canonical;g11.wild_pack=pack
-        compile_original=adapter._compile
-        def compile_fixture(function,expected,transform,additions=None):
-            if transform is adapter._handoff_source:
-                return additions['_collect_pre_race_packets']
-            if transform is adapter._display_source:
-                return function
-            return compile_original(function,expected,transform,additions)
-        modules={'g11':g11,'g11.canonical':canonical,'g11.wild_pack':pack,
-                 'g11.wild_pack.v1':version,'g11.wild_pack.v1.runtime_orchestrator_v1':wild,
-                 'g11.canonical.original_display_shadow':display}
-        with patch.dict(sys.modules,modules),patch.object(adapter,'_compile',side_effect=compile_fixture):
-            with adapter.isolate_predeadline_inputs():
-                handoff=wild.run_predeadline
-                wild._collect_pre_race_packets=lambda *args,**kwargs:('new decoder',args,kwargs)
-                self.assertEqual(('new decoder',('saved',),{'strict':True}),
-                                 handoff('saved',strict=True))
-                self.assertIs(handoff,wild.run_predeadline)
-        self.assertIs(wild._collect_pre_race_packets,self.original)
-        self.assertIs(wild.run_predeadline,self.ns['run_predeadline'])
-
-    def shared_preview(self, key, *, failure=None):
-        """Provide retained-input doubles only; this path has no HTTP callable."""
-        source = self.root/'snapshots/predeadline'/('beforeinfo-' + key + '.json')
-        source.unlink()
-        source.with_name('published-exhibition-' + key + '.json').write_text('{}')
-        publisher = types.ModuleType('g11.canonical.published_preview_v1')
-        publisher.race_roster = lambda *_: {'saved': 'morning'}
-        def read(*args):
-            if failure:
-                raise failure
-            return {'SNAPSHOT_SHA256': 'd'*64, 'SNAPSHOT': {
-                'PAYLOAD': {'CAPTURED_AT_JST': BASE.isoformat(),
-                            'PARSED': {'START_TIMING': .13}},
-                'SOURCE_RECEIPTS': [{'SOURCE_ID': 'retained-exhibition', 'SHA256': 'e'*64}]}}
-        publisher.read_observation = read
-        canonical = types.ModuleType('g11.canonical')
-        canonical.official_pipeline, canonical.published_preview_v1 = self.official, publisher
-        g11 = types.ModuleType('g11'); g11.canonical = canonical
-        return patch.dict(sys.modules, {'g11': g11, 'g11.canonical': canonical,
-            'g11.canonical.published_preview_v1': publisher})
-
-    def test_shared_exhibition_reaches_same_predictor_and_retains_source_receipts(self):
-        if hashlib.sha256(inspect.getsource(self.original).encode()).hexdigest() != adapter.SHARED_EXHIBITION_COLLECT_SHA:
-            self.skipTest('historical collector has no shared-exhibition input')
-        self.bad.clear()
-        with self.shared_preview(GOOD):
-            self.assertTrue(self.collect(self.root, BASE.date()))
-        proof = json.loads(self.packet(GOOD).read_text())['SOURCES']['BEFOREINFO']
-        self.assertEqual(proof['SNAPSHOT_SHA256'], 'd'*64)
-        self.assertEqual(proof['SOURCE_RECEIPTS'], [{'SOURCE_ID': 'retained-exhibition', 'SHA256': 'e'*64}])
-        self.assertEqual(dict(self.calls)[GOOD], {'START_TIMING': .13})
-
-    def test_invalid_shared_exhibition_does_not_starve_a_valid_other_venue(self):
-        if hashlib.sha256(inspect.getsource(self.original).encode()).hexdigest() != adapter.SHARED_EXHIBITION_COLLECT_SHA:
-            self.skipTest('historical collector has no shared-exhibition input')
-        self.bad.clear()
-        with self.shared_preview(BAD, failure=ValueError('raw receipt rejected')):
-            self.assertTrue(self.collect(self.root, BASE.date()))
-        self.assertFalse(self.packet(BAD).exists())
-        self.assertTrue(self.packet(GOOD).exists())
-        self.assertEqual([GOOD], [key for key, _ in self.calls])
-        self.assertEqual(self.reports[-1][3], [{
-            'RACE_KEY': BAD, 'REASON': 'PRE_RACE_SHARED_BEFOREINFO:' + BAD + ':ValueError'}])
 
     def test_existing_lock_is_not_recalculated_or_rewritten(self):
         self.collect(self.root, BASE.date())
@@ -421,50 +312,12 @@ class IsolationTest(unittest.TestCase):
             'build_capture_audit': audit, '_write_immutable': lambda path, _: saved.append(path),
             '_json_bytes': lambda x: json.dumps(x).encode(), '_append_control': lambda *_: None,
         })
-        fn = adapter._compile(ns['capture_due'], adapter.DISPLAY_SHAS, adapter._display_source)
-        import inspect
-        shared_reader = hashlib.sha256(inspect.getsource(ns['capture_due']).encode()).hexdigest() == adapter.SHARED_DISPLAY_SHA
-        if shared_reader:
-            # Exercise the actual shared reader with saved raw bytes. A failed
-            # research audit must leave the next race readable, without I/O.
-            import base64
-            for key in (BAD, GOOD):
-                before = self.root/'snapshots/predeadline'/('beforeinfo-' + key + '.json')
-                before.parent.mkdir(parents=True, exist_ok=True)
-                before.write_text('{}')
-            shared = types.ModuleType('g11.canonical.shared_original_display_v1')
-            shared.WINDOW = timedelta(minutes=12)
-            shared.load = lambda *_args, **_kwargs: {
-                'BYTES': base64.b64encode(b'official').decode(), 'SHA256': 'a'*64,
-                'CAPTURED_AT': BASE.isoformat(), 'URL': url('retained'),
-                'HOST': 'example.test', 'PROVIDER': 'BOATCAST'}
-            shared.recheck = lambda *_: {}
-            canonical = types.ModuleType('g11.canonical')
-            canonical.shared_original_display_v1 = shared
-            parent = types.ModuleType('g11'); parent.canonical = canonical
-            with patch.dict(sys.modules, {'g11': parent, 'g11.canonical': canonical,
-                    'g11.canonical.shared_original_display_v1': shared}):
-                result = fn(self.root, now=BASE, opener=lambda *_a, **_k: self.fail('research fetched'))
-            self.assertEqual(0, result['NETWORK_REQUESTS'])
-            self.assertEqual('SHARED_READ_ONLY', result['SOURCE_POLICY'])
-            self.assertEqual(inspect.getsource(ns['capture_due']),
-                             adapter._display_source(inspect.getsource(ns['capture_due'])))
-        else:
-            result = fn(self.root, now=BASE)
+        fn = adapter._compile(ns['capture_due'], adapter.DISPLAY_SHA, adapter._display_source)
+        result = fn(self.root, now=BASE)
         self.assertEqual([GOOD], result['ACQUIRED'])
         self.assertEqual([{'RACE_KEY': BAD, 'REASON': 'BEFOREINFO_TIMING_FIELDS'}], result['FAILED'])
-        if not shared_reader:
-            self.assertEqual('BEFOREINFO_TIMING_FIELDS', control['FAILURES'][BAD]['REASON'])
+        self.assertEqual('BEFOREINFO_TIMING_FIELDS', control['FAILURES'][BAD]['REASON'])
         self.assertEqual(3, len(saved))
-
-    def test_unreviewed_display_change_is_rejected(self):
-        ns = load_functions('g11/canonical/original_display_shadow.py', {'capture_due'}, {
-            'urlopen': lambda *_a, **_k: None})
-        import inspect
-        source = inspect.getsource(ns['capture_due'])
-        with patch.object(adapter.inspect, 'getsource', return_value=source + '# changed\n'):
-            with self.assertRaisesRegex(RuntimeError, 'UNREVIEWED_SOURCE:capture_due'):
-                adapter._compile(ns['capture_due'], adapter.DISPLAY_SHAS, adapter._display_source)
 
 
 class FollowupTest(unittest.TestCase):
@@ -560,110 +413,6 @@ class FollowupTest(unittest.TestCase):
                 run=lambda *a, **kw: self.fail('unexpected dispatch'))
             self.assertEqual('needed=false\n', output.read_text())
 
-    def alternate(self, key=GOOD, captured=None):
-        stamp = captured or (BASE+timedelta(minutes=1)).isoformat()
-        return {'SNAPSHOT_SHA256': 'a'*64, 'SNAPSHOT': {'PAYLOAD': {
-            'STATUS': 'BOATCAST_OFFICIAL_PUBLISHED_MARKET', 'PUBLISHER': 'race.boatcast.jp',
-            'RACE_KEY': key, 'KIND': 'ODDS3T', 'CAPTURED_AT_JST': stamp}},
-            'MARKET_RECEIPT': {'HOST': 'race.boatcast.jp', 'SHA256': 'b'*64,
-                               'CAPTURED_AT_JST': stamp}}
-
-    def test_alternate_only_market_is_handed_off_after_raw_recheck(self):
-        self.snapshots.clear(); calls = []
-        def checked(key, deadline):
-            calls.append(key)
-            return self.alternate() if key == GOOD else None
-        rows = adapter.followup_odds(self.morning, self.critical, self.snapshots.get,
-            self.now, True, recheck_alternate=checked)
-        self.assertEqual([BAD, GOOD], calls)
-        self.assertEqual([GOOD], [r['RACE_KEY'] for r in rows])
-
-    def test_primary_priority_never_reads_an_alternate_or_duplicates_a_race(self):
-        rows = adapter.followup_odds(self.morning, self.critical, self.snapshots.get,
-            self.now, False, recheck_alternate=lambda *_: self.fail('duplicate input read'))
-        self.assertEqual([BAD, GOOD], [r['RACE_KEY'] for r in rows])
-
-    def test_closed_or_previously_handed_off_alternate_never_queues_again(self):
-        self.snapshots.clear()
-        old = lambda key, deadline: self.alternate(key, (BASE-timedelta(seconds=1)).isoformat())
-        self.assertEqual([], adapter.followup_odds(self.morning, self.critical,
-            self.snapshots.get, self.now, True, recheck_alternate=old))
-        self.assertEqual([], adapter.followup_odds(self.morning, self.critical,
-            self.snapshots.get, BASE+timedelta(minutes=7), False,
-            recheck_alternate=lambda *_: self.fail('closed input read')))
-
-    def test_bad_alternate_does_not_starve_a_healthy_later_race(self):
-        self.snapshots.pop('odds3t-' + BAD)
-        def rejected(*_):
-            raise ValueError('RAW_HASH_MISMATCH')
-        with contextlib.redirect_stderr(io.StringIO()) as log:
-            rows = adapter.followup_odds(self.morning, self.critical, self.snapshots.get,
-                self.now, True, recheck_alternate=rejected)
-        self.assertEqual([GOOD], [r['RACE_KEY'] for r in rows])
-        self.assertIn('G11_FOLLOWUP_ALTERNATE_REJECTED=', log.getvalue())
-        self.assertNotIn('RAW_HASH_MISMATCH', log.getvalue())
-
-    def test_wrong_alternate_clock_host_hash_or_race_is_rejected(self):
-        from copy import deepcopy
-        self.snapshots.clear()
-        base = self.alternate()
-        for field, value in [('RACE_KEY', BAD), ('KIND', 'BEFOREINFO'),
-                             ('CAPTURED_AT_JST', (self.now+timedelta(seconds=1)).isoformat())]:
-            changed = deepcopy(base); changed['SNAPSHOT']['PAYLOAD'][field] = value
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                adapter.followup_odds(self.morning, self.critical, self.snapshots.get,
-                    self.now, True, recheck_alternate=lambda key, _: changed if key == GOOD else None)
-        for field, value in [('HOST', 'unknown.example'), ('SHA256', 'bad')]:
-            changed = deepcopy(base); changed['MARKET_RECEIPT'][field] = value
-            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'RECEIPT_BINDING'):
-                adapter.followup_odds(self.morning, self.critical, self.snapshots.get,
-                    self.now, True, recheck_alternate=lambda key, _: changed if key == GOOD else None)
-
-    def test_each_early_dispatch_gate_accepts_a_verified_alternate_only_count(self):
-        import re
-        import subprocess
-        source = (Path(__file__).resolve().parents[1]/'.github/actions/g11-publication-checkpoint/action.yml').read_text()
-        filters = re.findall(r"jq -e '([^']*LAST_TIMELY_ALTERNATE_MARKET_COUNT[^']*)'", source)
-        self.assertEqual(len(filters), 2)
-        self.assertIn('scripts/warm_publication_orchestrator_v1.py handoff', source)
-        for query in filters:
-            for primary, alternate, expected in [(0, 1, 0), (1, 0, 0), (0, 0, 1), (0, None, 1), (0, 'yes', 1), (0, True, 1), (0, 1.5, 1), (0, -1, 1)]:
-                critical = {'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'LAST_TIMELY_SOURCE_COUNT': primary}
-                if alternate is not None: critical['LAST_TIMELY_ALTERNATE_MARKET_COUNT'] = alternate
-                result = subprocess.run(['jq', '-e', query], input=json.dumps({'CRITICAL': critical}),
-                    text=True, capture_output=True)
-                self.assertEqual(result.returncode, expected, result.stderr)
-        # The compact gate now runs through the production Python adapter.
-        # Exercise the same valid/invalid counts there; only IO is replaced.
-        import warm_publication_orchestrator_v1 as warm
-        day, run = '2026-11-27', '43'
-        key = 'g11-state-v4-critical-' + day + '-' + run
-        ready = {'day': day, 'run_id': run, 'checkpoint_key': key,
-                 'delta_key': key.replace('-critical-', '-delta-')}
-        for primary, alternate, expected in [(0, 1, 0), (1, 0, 0), (0, 0, 1), (0, None, 1),
-                                              (0, 'yes', 1), (0, True, 1), (0, 1.5, 1), (0, -1, 1)]:
-            gate = {'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'LAST_TIMELY_SOURCE_COUNT': primary}
-            if alternate is not None:
-                gate['LAST_TIMELY_ALTERNATE_MARKET_COUNT'] = alternate
-            with self.subTest(compact_primary=primary, compact_alternate=alternate), \
-                    patch.dict(os.environ, {'GITHUB_RUN_ID': run}), \
-                    patch.object(warm.checkpoint, 'compact_ready', return_value=ready), \
-                    patch.object(warm, 'read', return_value={'CRITICAL': gate}), \
-                    patch.object(warm, 'output') as output, \
-                    patch.object(warm.subprocess, 'run') as dispatch, \
-                    contextlib.redirect_stdout(io.StringIO()):
-                if expected == 0:
-                    warm.handoff(day, key, 'critical', '')
-                    dispatch.assert_called_once()
-                    self.assertIn('predeadline_checkpoint_key=' + key, dispatch.call_args.args[0])
-                else:
-                    with self.assertRaisesRegex(ValueError, 'HANDOFF_INPUT'):
-                        warm.handoff(day, key, 'critical', '')
-                    dispatch.assert_not_called()
-                    output.assert_not_called()
-
 
 if __name__ == '__main__':
     unittest.main()
-
-
