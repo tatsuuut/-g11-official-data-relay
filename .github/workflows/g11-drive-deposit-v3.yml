@@ -7,7 +7,9 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    - cron: "13 3,14,16 * * *"
+    - cron: "13 14,16 * * *"
+    # 07:43 JST on Dec 27. Cron has no year field, so backup.py enforces 2026.
+    - cron: "43 22 26 12 *"
 permissions:
   actions: read
   contents: read
@@ -31,7 +33,23 @@ jobs:
            github.event.workflow_run.run_attempt == 1 &&
            github.event.workflow_run.conclusion == 'success' &&
            (github.event.workflow_run.event == 'schedule' ||
-            github.event.workflow_run.event == 'workflow_dispatch'))
+            github.event.workflow_run.event == 'workflow_dispatch') &&
+           (startsWith(github.event.workflow_run.display_title, 'LIVE-night-') ||
+            startsWith(github.event.workflow_run.updated_at, '2026-12-26T21:') ||
+            startsWith(github.event.workflow_run.updated_at, '2026-12-26T22:') ||
+            startsWith(github.event.workflow_run.updated_at, '2026-12-26T23:') ||
+            startsWith(github.event.workflow_run.updated_at, '2026-12-27T00:') ||
+            startsWith(github.event.workflow_run.updated_at, '2026-12-27T01:') ||
+            startsWith(github.event.workflow_run.updated_at, '2026-12-27T02:') ||
+            (github.event.workflow_run.event == 'schedule' &&
+             (contains(github.event.workflow_run.updated_at, 'T13:') ||
+              contains(github.event.workflow_run.updated_at, 'T14:') ||
+              contains(github.event.workflow_run.updated_at, 'T15:') ||
+              contains(github.event.workflow_run.updated_at, 'T16:') ||
+              contains(github.event.workflow_run.updated_at, 'T17:') ||
+              contains(github.event.workflow_run.updated_at, 'T18:') ||
+              contains(github.event.workflow_run.updated_at, 'T19:') ||
+              contains(github.event.workflow_run.updated_at, 'T20:')))))
         ))
       )
     runs-on: ubuntu-24.04
@@ -848,11 +866,35 @@ jobs:
           import sys
           sys.path.insert(0,str(Path(__file__).resolve().parent))
           from inventory import inventory, need, PAYLOAD, REPO
-          from night import JST
+          from night import JST, stamp
           from sender import transfer, rpc, _Hold
-          from chooser import choose, early_night, slot_date
+          from chooser import choose, slot_date
 
           E=os.environ
+          TRIAL='2026-12-27'
+
+          def trial_open(when):
+              here=when.astimezone(JST)
+              return here.date().isoformat()==TRIAL and 6<=here.hour<12
+
+          def due_slot(now,trigger,title,cron):
+              # Keep late cron deliveries out of other slots, including future years.
+              trial=trial_open(now)
+              if cron=='43 22 26 12 *' and not trial:return None
+              if cron=='13 14,16 * * *' and 6<=now.hour<22:return None
+              if trigger and title.startswith('LIVE-night-'):
+                  if title.startswith('LIVE-night-transport-'):
+                      return None
+                  tier='NIGHT'
+              elif now.hour>=22 or now.hour<6:tier='NIGHT'
+              elif trial:tier='DAY'
+              else:return None
+              return tier,slot_date(now,tier,title).isoformat()
+
+          def validate_window(now,info,start,end):
+              if info['tier']=='NIGHT':return
+              need(info['tier']=='DAY' and info['day']==TRIAL and trial_open(now)
+                   and trial_open(stamp(start)) and trial_open(stamp(end)), 'trial_closed')
 
           def output(**values):
               with open(E['GITHUB_OUTPUT'],'a') as f:
@@ -885,8 +927,10 @@ jobs:
                   need(not os.listdir('.'),'workspace')
                   trigger=int(E.get('SOURCE_RUN','') or 0)
                   title=E.get('SOURCE_TITLE','') if trigger else ''
-                  tier='NIGHT' if now.hour>=22 or now.hour<6 or early_night(now,title) else 'DAY'
-                  day=slot_date(now,tier,title).isoformat()
+                  slot=due_slot(now,trigger,title,E.get('SOURCE_CRON',''))
+                  if not slot:
+                      print('G11_NIGHT_ONLY');return
+                  tier,day=slot
                   if day<'2026-12-26':
                       print('G11_BEFORE_START');return
                   existing=rpc(dict(op='status',m=dict(day=day,tier=tier)))
@@ -902,6 +946,7 @@ jobs:
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
                   info,key,start,end=proof
                   need(info['tier']==tier and info['day']==day,'day')
+                  validate_window(now,info,start,end)
                   row=inventory(proof)
                   need(shutil.disk_usage('.').free>row['size_in_bytes']*2+400000000,'space')
                   raw=json.dumps([proof,row],sort_keys=True).encode()
@@ -912,6 +957,7 @@ jobs:
                   need(hashlib.sha256(raw).hexdigest()==E['SEAL'],'seal')
                   proof,row=json.loads(raw)
                   info,key,start,end=proof
+                  validate_window(now,info,start,end)
                   need(E['HIT']=='true' and E['PRIMARY']==E['MATCHED']==key,'exact')
                   need(inventory(proof)==row,'changed')
                   f=Path(PAYLOAD)
@@ -929,7 +975,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '052eda3f46ee093174ebb00b4b0bec4279d80eeb39d5b6a256aef40bee7e8f49  backup.py' | sha256sum -c --status
+          echo 'd210df251b3cb1db71befbe4c59e1b72458b2def205e35a383afba3a9b99a865  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -945,6 +991,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
           SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
+          SOURCE_CRON: ${{ github.event.schedule }}
           G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
           G11_AUTH: ${{ secrets.G11_DRIVE_AUTH_V3 }}
         run: /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" choose
@@ -977,7 +1024,7 @@ jobs:
           121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py
           20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py
           066b32b70895f92ae9482dcd1fc5bdff0838848bc7349bbaa62fc062f11f01ae  chooser.py
-          052eda3f46ee093174ebb00b4b0bec4279d80eeb39d5b6a256aef40bee7e8f49  backup.py
+          d210df251b3cb1db71befbe4c59e1b72458b2def205e35a383afba3a9b99a865  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
