@@ -756,7 +756,18 @@ jobs:
               return run['display_title'] in {'LIVE-'+p+'-'+d for p in phases for d in ('',day.isoformat())}
 
 
-          def choose(trigger, wanted, now, query=_gh):
+          def early_night(now, title):
+              # Only a routing hint. The job, receipt, operational day, full settlement,
+              # final save and readback still have to pass the existing source checks.
+              return 6<=now.hour<22 and title in ('LIVE-night-', 'LIVE-night-'+now.date().isoformat())
+
+
+          def slot_date(now, wanted, title=''):
+              prior=wanted=='NIGHT' and now.hour<22 and not early_night(now,title)
+              return now.date()-dt.timedelta(days=int(prior))
+
+
+          def choose(trigger, wanted, now, query=_gh, *, title=''):
               """Return (info, exact key, save start, save end), or None when not due.
 
               A positive trigger restricts the search to that event only. A scheduled
@@ -767,7 +778,7 @@ jobs:
                       and isinstance(now,dt.datetime) and now.utcoffset() is not None):
                   raise ValueError('CHOOSER_INPUT')
               now=now.astimezone(JST)
-              day=now.date()-dt.timedelta(days=int(wanted=='NIGHT' and now.hour<22))
+              day=slot_date(now,wanted,title if trigger else '')
               if day<FIRST:
                   return None
               selected=None
@@ -818,7 +829,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '4d3fa7ec976aa8d9252b2c048dcee798e8f6bbb16c600f56f937d98059461e24  chooser.py' | sha256sum -c --status
+          echo '066b32b70895f92ae9482dcd1fc5bdff0838848bc7349bbaa62fc062f11f01ae  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -839,7 +850,7 @@ jobs:
           from inventory import inventory, need, PAYLOAD, REPO
           from night import JST
           from sender import transfer, rpc, _Hold
-          from chooser import choose
+          from chooser import choose, early_night, slot_date
 
           E=os.environ
 
@@ -873,8 +884,9 @@ jobs:
               elif stage=='choose':
                   need(not os.listdir('.'),'workspace')
                   trigger=int(E.get('SOURCE_RUN','') or 0)
-                  tier='NIGHT' if now.hour>=22 or now.hour<6 else 'DAY'
-                  if tier=='NIGHT' and now.hour<6:day=(now.date()-dt.timedelta(days=1)).isoformat()
+                  title=E.get('SOURCE_TITLE','') if trigger else ''
+                  tier='NIGHT' if now.hour>=22 or now.hour<6 or early_night(now,title) else 'DAY'
+                  day=slot_date(now,tier,title).isoformat()
                   if day<'2026-12-26':
                       print('G11_BEFORE_START');return
                   existing=rpc(dict(op='status',m=dict(day=day,tier=tier)))
@@ -884,7 +896,7 @@ jobs:
                       trigger=existing['run']
                       need(type(trigger) is int and trigger>0,'pending')
                   else:need(existing['state']=='empty','pending')
-                  proof=choose(trigger,tier,now)
+                  proof=choose(trigger,tier,now,title=title)
                   if not proof:
                       need(existing['state']=='empty','resume')
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
@@ -917,7 +929,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '44b81c3d0af13753fc4cd6a791b69da12b0a7bb610dd12c2b1eb75103fd18c45  backup.py' | sha256sum -c --status
+          echo '052eda3f46ee093174ebb00b4b0bec4279d80eeb39d5b6a256aef40bee7e8f49  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -932,6 +944,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
           G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
           G11_AUTH: ${{ secrets.G11_DRIVE_AUTH_V3 }}
         run: /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" choose
@@ -963,8 +976,8 @@ jobs:
           4a9158e1cdad005f6db0138ee3f44c07beafb4fcc04dcf71dd8a91c4121a5b70  selection.py
           121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py
           20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py
-          4d3fa7ec976aa8d9252b2c048dcee798e8f6bbb16c600f56f937d98059461e24  chooser.py
-          44b81c3d0af13753fc4cd6a791b69da12b0a7bb610dd12c2b1eb75103fd18c45  backup.py
+          066b32b70895f92ae9482dcd1fc5bdff0838848bc7349bbaa62fc062f11f01ae  chooser.py
+          052eda3f46ee093174ebb00b4b0bec4279d80eeb39d5b6a256aef40bee7e8f49  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
