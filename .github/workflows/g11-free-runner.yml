@@ -305,7 +305,7 @@ jobs:
         with:
           repository: ${{env.G11_PRIVATE_REPOSITORY}}
           ref: ${{steps.authority.outputs.source_sha || env.G11_PRIVATE_RUNTIME_REF}}
-          token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
           path: .g11-private
           persist-credentials: false
           fetch-depth: 1
@@ -313,7 +313,7 @@ jobs:
         if: steps.due.outputs.phase=='predeadline'&&steps.due.outputs.operational_date=='2026-11-20'&&steps.authority.outputs.source_sha=='d695f62445d95f5f80caf9da564a53021fb449d1'
         continue-on-error: true
         with:
-          token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
       - name: Resolve immutable private source identity
         id: source
         env:
@@ -461,7 +461,7 @@ jobs:
         with:
           repository: ${{env.G11_PRIVATE_REPOSITORY}}
           ref: ${{env.G11_RUNTIME_BRANCH}}
-          token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
           path: .g11-model
           persist-credentials: false
           fetch-depth: 1
@@ -915,7 +915,7 @@ jobs:
         with:
           repository: ${{env.G11_PRIVATE_REPOSITORY}}
           ref: 80f17be765f135d85e4b0efd7aa0b4d8c9417c14
-          token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
           path: .g11-deme-research
           persist-credentials: false
           fetch-depth: 1
