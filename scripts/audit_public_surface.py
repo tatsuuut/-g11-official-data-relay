@@ -9,6 +9,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    ".github/workflows/g11-drive-deposit-v3.yml",
     "scripts/test_wild4_alternate_market_v1.py",
     "scripts/postprocess_delivery_v1.py",
     "scripts/test_postprocess_delivery_v1.py",

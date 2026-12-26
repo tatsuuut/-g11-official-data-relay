@@ -1,0 +1,971 @@
+name: G11 encrypted Drive backup
+run-name: G11 Drive ${{ github.event_name == 'workflow_dispatch' && 'isolated test' || 'backup' }}
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["runtime sync"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "13 3,14,16 * * *"
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: g11-verified-drive-v3
+  cancel-in-progress: false
+jobs:
+  encrypted:
+    if: >-
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      github.repository_id == '1367703708' &&
+      github.repository_owner_id == '320783670' &&
+      github.ref == 'refs/heads/main' && (
+        (github.event_name == 'workflow_dispatch' && github.actor_id == '320783670') ||
+        (vars.G11_DRIVE_ENABLED == '1' && (
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.workflow_id == 356761626 &&
+           github.event.workflow_run.head_repository.id == 1367703708 &&
+           github.event.workflow_run.head_branch == 'main' &&
+           github.event.workflow_run.run_attempt == 1 &&
+           github.event.workflow_run.conclusion == 'success' &&
+           (github.event.workflow_run.event == 'schedule' ||
+            github.event.workflow_run.event == 'workflow_dispatch'))
+        ))
+      )
+    runs-on: ubuntu-24.04
+    environment:
+      name: g11-drive-deposit-v3
+      deployment: false
+    cache-mode: read
+    timeout-minutes: 105
+    steps:
+      - name: Prepare night.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/night.py" <<'G11PY'
+          """Offline policy for authenticated, same-run GitHub REST responses and UTF-8 job log.
+
+          The caller pins the reviewed main commit and supplies the last accepted day.
+          A digest cannot authenticate arbitrary local input. Never persist the raw log.
+          """
+          import datetime as dt
+          import hashlib
+          import json
+          import re
+
+          REPO = 'tatsuuut/-g11-official-data-relay'
+          JOB_STEPS = (
+              'Gate NIGHT publication on fully settled research',
+              'Persist complete state before publication',
+              'Publish a newly verified feed through OIDC',
+              'Persist delivery receipts', 'Save state',
+              'Verify source identity and projected app readback')
+          JST = dt.timezone(dt.timedelta(hours=9))
+
+
+          def need(ok):
+              if not ok:
+                  raise ValueError('NIGHT_HOLD')
+
+
+          def stamp(value):
+              t = dt.datetime.fromisoformat(value)
+              need(t.utcoffset() == dt.timedelta(0))
+              return t
+
+
+          def number(x):
+              return type(x) is int and 0 < x < 2**63
+
+
+          def pin(x, n=64):
+              return isinstance(x, str) and x != '0'*n and re.fullmatch('[0-9a-f]{%d}' % n, x)
+
+
+          def approve(run, job, log, day, previous_day, expected_commit):
+              try:
+                  return _check(run, job, log, day, previous_day, expected_commit)
+              except (KeyError, IndexError, ValueError, OverflowError, TypeError, AttributeError, RecursionError):
+                  raise ValueError('NIGHT_HOLD') from None
+
+
+          def _check(run, job, log, day, previous_day, expected_commit):
+              d, prev = map(dt.date.fromisoformat, (day, previous_day))
+              need(d.isoformat() == day and prev.isoformat() == previous_day and
+                   d >= dt.date(2026, 12, 26) and d > prev >= dt.date(2026,12,25))
+              need(pin(expected_commit, 40))
+              for row in (run, job):
+                  need(number(row['id']) and row['head_branch'] == 'main' and
+                       row['head_sha'] == expected_commit and row['status'] == 'completed' and
+                       row['conclusion'] == 'success' and number(row['run_attempt']) and row['run_attempt'] == 1)
+              need(number(job['run_id']) and job['run_id'] == run['id'] and
+                   run['workflow_id'] == 356761626 and run['path'] == '.github/workflows/g11-free-runner.yml')
+              for key in ('repository', 'head_repository'):
+                  need(run[key]['id'] == 1367703708 and run[key]['full_name'] == REPO)
+              need(run['name'] in ('runtime sync',run.get('display_title')) and job['workflow_name'] in ('runtime sync',run['name'],run.get('display_title')) and run['name'] and job['workflow_name'])
+              need(run['event'] in ('schedule', 'workflow_dispatch'))
+              if run['event'] == 'schedule':
+                  need(run['name']=='runtime sync' and job['workflow_name']=='runtime sync' and job['name'] == 'runtime')
+              else:
+                  name = 'LIVE-night-' + day
+                  need(run['display_title'] in (name, 'LIVE-night-') and job['name'] == run['display_title'])
+              start, end = stamp(job['started_at']), stamp(job['completed_at'])
+              need(stamp(run['created_at']) <= start <= end)
+              need(d <= start.astimezone(JST).date() <= d + dt.timedelta(days=1))
+              intervals = []
+              prior = start
+              for name in JOB_STEPS:
+                  step, = [s for s in job['steps'] if s['name'] == name]
+                  lo, hi = stamp(step['started_at']), stamp(step['completed_at'])
+                  need(step['status'] == 'completed' and step['conclusion'] == 'success' and
+                       prior <= lo <= hi <= end)
+                  intervals.append((lo, hi+dt.timedelta(seconds=1)))
+                  prior = hi
+              need(isinstance(log, str) and 0 < len(log) <= 64*1024*1024)
+              events = []
+              for line in log.split('\n'):
+                  ts, _, value = line.rstrip('\r').partition(' ')
+                  if not value.startswith(('G11_NIGHT_PUBLICATION_GATE=', 'Cache saved with key: g11-state-v4-published-',
+                                           'G11_READBACK_', 'G11_NIGHT_READINESS=', 'G11_RESCUE_NIGHT_READBACK=')):
+                      continue
+                  if not re.fullmatch(r'[0-9T:.-]+Z', ts):
+                      continue
+                  events.append((stamp(ts), value))
+
+              def one(index, prefix):
+                  lo, hi = intervals[index]
+                  match, = [v[len(prefix):] for t,v in events if lo <= t < hi and v.startswith(prefix)]
+                  return match
+
+              need(one(0, 'G11_NIGHT_PUBLICATION_GATE=') == 'PASS')
+              target = f'g11-state-v4-published-{day}-{run["id"]}'
+              need(sum(v == 'Cache saved with key: '+target for _,v in events) == 1)
+              need(any(intervals[4][0] <= t < intervals[4][1] and v == 'Cache saved with key: '+target
+                       for t,v in events))
+              for a,b in (('SOURCE_SHA','EXPECTED_SOURCE_SHA'),('FEED_SHA','ACTUAL_FEED_SHA')):
+                  x = one(5, 'G11_READBACK_'+a+'=')
+                  need(pin(x) and x == one(5, 'G11_READBACK_'+b+'='))
+              need(not any(v.startswith('G11_RESCUE_NIGHT_READBACK=') for _,v in events))
+              raw = one(5, 'G11_NIGHT_READINESS=')
+              ready = json.loads(raw)
+              need(raw == json.dumps(ready, sort_keys=True) and ready['ready'] is True and
+                   ready['reason'] == 'RESULT_AND_DISPLAY_MONEY_COMPLETE' and
+                   number(ready['formal']) and number(ready['races']) and ready['formal'] <= ready['races'])
+              result = dict(run=run['id'], job=job['id'], day=day, commit=expected_commit)
+              proof = dict(**result, log_sha256=hashlib.sha256(log.encode()).hexdigest(),
+                           key=target, steps=JOB_STEPS, repository=REPO, workflow_id=run['workflow_id'])
+              result['evidence'] = hashlib.sha256(json.dumps(proof, sort_keys=True).encode()).hexdigest()
+              return result
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo 'aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py' | sha256sum -c --status
+      - name: Prepare selection.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/selection.py" <<'G11PY'
+          """Verify authenticated GitHub run, job and UTF-8 log in memory. No I/O.
+
+          The caller pins a reviewed public relay commit, binds the API requests to the
+          run and job IDs, and selects the requested operational day. A matching receipt
+          alone does not establish the cache still exists or that a backup succeeded.
+          """
+          import datetime as dt
+          import hashlib
+          import json
+          import re
+
+          import night
+          from night import need, number, pin, stamp
+
+          SAVE = 'Save state'
+          DEFERRED = 'Save deferred LIVE research state'
+          ROUTE = 'Select verified morning recovery'
+          HOT = 'G11_HOT_DELTA_SITE_READBACK='
+          GATE = 'G11_NIGHT_PUBLICATION_GATE='
+          RECEIPT = 'G11_DAILY_SITE_DELIVERY_RECEIPT_V1'
+          SAVED = 'Cache saved with key: '
+          INVALID = (KeyError, IndexError, ValueError, OverflowError, TypeError,
+                     AttributeError, RecursionError)
+
+
+          def final_step(job):
+              """Return the one completed final save, never a prefix or earlier checkpoint."""
+              try:
+                  steps = [s for s in job['steps'] if s['name'] in (SAVE, DEFERRED)]
+                  need(len({s['name'] for s in steps}) == len(steps))
+                  need(all(s['status']=='completed' and s['conclusion'] in ('success','skipped')
+                           for s in steps))
+                  final, = [s for s in steps if s['conclusion']=='success']
+                  return final
+              except INVALID:
+                  raise ValueError('FINAL_SAVE_HOLD') from None
+
+
+          def _digest(value):
+              return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+          def _receipt(row, day):
+              expected = row.pop('receipt_sha256')
+              need(pin(expected) and _digest(row)==expected and row['schema']==RECEIPT)
+              need(row['operational_date_jst']==day and row['http_success'] is True
+                   and row['site_get_readback']=='PASS' and pin(row['runtime_source_sha'],40))
+              need(all(pin(row[k]) for k in ('authority_sha256','site_get_sha256','site_payload_sha256')))
+              phase = row['phase']
+              need(phase in ('MORNING', 'PREDEADLINE', 'NIGHT'))
+              if phase == 'NIGHT':
+                  need(row['daily_operation_complete']=='PASS' and row['atomic_transaction']=='PASS')
+                  need(all(pin(row[k]) for k in ('canonical_feed_sha256','checkpoint_sha256',
+                                                 'night_transaction_id','manifest_sha256')))
+                  gate = row['completion_gate']
+                  need(all(gate[k]=='PASS' for k in (
+                      'ATOMIC_TRANSACTION','DAILY_AUTHORITY_READBACK','FINANCE_VERIFIED',
+                      'IMMUTABLE_NIGHT_CHECKPOINT','MORNING_AUTHORITY_MATCH','NIGHT_AUTHORITY_MATCH',
+                      'PREDEADLINE_AUTHORITY_MATCH','SITE_GET_READBACK')))
+                  counts = (row['races'],row['results'],gate['RACES'],gate['RESULTS'])
+                  need(all(number(n) for n in counts) and len(set(counts))==1)
+                  need(all(type(n) is int and n==0 for n in (row['pending'],gate['PENDING'],
+                           gate['MORNING_LOCK_MUTATION'],gate['PREDEADLINE_LOCK_MUTATION'],
+                           gate['PREDICTION_RECALCULATION'])))
+              else:
+                  need('completion_gate' not in row and 'daily_operation_complete' not in row)
+              return phase, expected
+
+
+          def _events(log):
+              # Match timestamped output, not the runner's indented echo commands.
+              result = []
+              for line in log.split('\n'):
+                  ts, sep, msg = line.rstrip('\r').partition(' ')
+                  if not sep or not re.fullmatch(r'[0-9T:.-]+Z', ts):
+                      continue
+                  if msg.startswith((GATE,HOT,SAVED,'G11_RESCUE_NIGHT_READBACK=',
+                                     'G11_READBACK_','G11_NIGHT_READINESS=')):
+                      result.append((stamp(ts),msg))
+                  elif msg.startswith('{') and ('"recovery_route"' in msg or RECEIPT in msg):
+                      data = json.loads(msg)
+                      need(msg == json.dumps(data, sort_keys=True, allow_nan=False))
+                      result.append((stamp(ts),data))
+              return result
+
+
+          def _actual(run, job, log, d, commit, final, events):
+              # The deployed delivery adapter sets hot-delta-accepted. The following
+              # readback step compares both hashes internally, prints PASS and exits
+              # before the legacy four SHA lines. Require the same-job daily receipt
+              # and verify its canonical digest. A PASS marker alone never suffices.
+              day = d.isoformat()
+              need(pin(commit,40))
+              for obj in (run,job):
+                  need(number(obj['id']) and obj['head_branch']=='main' and obj['head_sha']==commit
+                       and obj['status']=='completed' and obj['conclusion']=='success'
+                       and number(obj['run_attempt']) and obj['run_attempt']==1)
+              need(number(job['run_id']) and job['run_id']==run['id'] and
+                   run['workflow_id']==356761626 and run['path']=='.github/workflows/g11-free-runner.yml')
+              for name in ('repository','head_repository'):
+                  need(run[name]['id']==1367703708 and run[name]['full_name']==night.REPO)
+              start, end = stamp(job['started_at']), stamp(job['completed_at'])
+              need(stamp(run['created_at'])<=start<=end)
+              required = (ROUTE, *night.JOB_STEPS[:4], final['name'], night.JOB_STEPS[5])
+              windows = []
+              last = start
+              for name in required:
+                  s, = [s for s in job['steps'] if s['name']==name]
+                  a,b = stamp(s['started_at']),stamp(s['completed_at'])
+                  need(s['status']=='completed' and s['conclusion']=='success' and last<=a<=b<=end)
+                  windows.append((a,b+dt.timedelta(seconds=1)))
+                  last = b
+
+              def one(index, predicate):
+                  lo, hi = windows[index]
+                  (ts, msg), = [(t,m) for t,m in events if predicate(m)]
+                  need(lo<=ts<hi)
+                  return msg
+
+              def starts(prefix):
+                  return lambda msg: isinstance(msg,str) and msg.startswith(prefix)
+
+              route = one(0, lambda x: isinstance(x,dict) and 'recovery_route' in x)
+              receipt = one(3, lambda x: isinstance(x,dict) and x.get('schema')==RECEIPT)
+              phase, receipt_sha = _receipt(receipt,day)
+              need(route==dict(operational_date=day,phase=phase.lower(),recovery_route='UNCHANGED'))
+              need(d<=start.astimezone(night.JST).date()<=d+dt.timedelta(days=int(phase=='NIGHT')))
+              if run['event']=='schedule':
+                  need(run['name']==job['workflow_name']=='runtime sync' and job['name']=='runtime')
+              else:
+                  need(run['event']=='workflow_dispatch')
+                  title='LIVE-'+phase.lower()+'-'
+                  need(run['display_title'] in (title,title+day))
+                  need(run['name'] in ('runtime sync',run['display_title'])
+                       and job['workflow_name'] in ('runtime sync',run['display_title']))
+                  need(job['name']==('runtime' if phase=='MORNING' else run['display_title']))
+              need(not any(starts(('G11_RESCUE_NIGHT_READBACK=','G11_READBACK_',
+                                   'G11_NIGHT_READINESS='))(v) for _,v in events))
+              if phase=='NIGHT':
+                  need(final['name']==SAVE and one(1,starts(GATE))==GATE+'PASS')
+              else:
+                  need(not any(starts(GATE)(v) for _,v in events))
+                  if final['name']==DEFERRED:
+                      need(phase=='PREDEADLINE')
+              key=f'g11-state-v4-published-{day}-{run["id"]}'
+              one(5, lambda v: v==SAVED+key)
+              need(one(6,starts(HOT))==HOT+'PASS')
+              info=dict(run=run['id'],job=job['id'],day=day,commit=commit,
+                        tier='NIGHT' if phase=='NIGHT' else 'DAY')
+              info['evidence']=_digest(dict(**info, phase=phase, receipt_sha256=receipt_sha,
+                  log_sha256=hashlib.sha256(log.encode()).hexdigest(),key=key,steps=required,
+                  repository=night.REPO,workflow_id=run['workflow_id']))
+              return info
+
+
+          def select(run,job,log,day,commit):
+              """Classify only verified, final generations. Reject incomplete or mixed paths."""
+              try:
+                  d = dt.date.fromisoformat(day)
+                  need(day==d.isoformat() and d>=dt.date(2026,12,26))
+                  need(isinstance(log,str) and 0<len(log)<=64*1024*1024)
+                  final = final_step(job)
+                  events = _events(log)
+                  if any(isinstance(msg,str) and msg.startswith(HOT) for _,msg in events):
+                      return _actual(run,job,log,d,commit,final,events)
+                  need(final['name']==SAVE)
+                  approved=night.approve(run,job,log,day,(d-dt.timedelta(days=1)).isoformat(),commit)
+                  return dict(**approved,tier='NIGHT')
+              except INVALID:
+                  raise ValueError('BACKUP_HOLD') from None
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '4a9158e1cdad005f6db0138ee3f44c07beafb4fcc04dcf71dd8a91c4121a5b70  selection.py' | sha256sum -c --status
+      - name: Prepare sender.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/sender.py" <<'G11PY'
+          """One encrypted Drive backup. No Google credential, response log or session file."""
+          import datetime as dt
+          import hashlib
+          import hmac
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import secrets
+          import stat
+          import time
+          from urllib.parse import parse_qs, urlsplit
+
+          _POST = 'script.google.com'
+          _READ = 'script.googleusercontent.com'
+          _PUT = 'www.googleapis.com'
+          _BLOCK = 8 << 20
+          _CHUNK = 32 << 20
+          _LIMIT = 5 << 30
+          _MAX_RESPONSE = 65536
+
+
+          class _Hold(ValueError):
+              """Only fixed diagnostic labels may escape either public entry point."""
+
+
+          def _require(test, label):
+              if not test:
+                  raise _Hold(label)
+
+
+          def _target(url, host):
+              _require(isinstance(url, str) and len(url) <= 16384 and url.isascii() and
+                       url.isprintable() and not any(ch in url for ch in ' #\\') and
+                       url.startswith('https://' + host + '/'), 'ENDPOINT')
+              p = urlsplit(url)
+              _require(p.netloc == host and p.scheme == 'https', 'HOST')
+              if host == _POST:
+                  _require(re.fullmatch(r'/macros/s/[A-Za-z0-9_-]+/exec', p.path) and
+                           '?' not in url, 'DEPLOYMENT')
+              elif host == _READ:
+                  _require(p.path == '/macros/echo' and p.query, 'REDIRECT')
+              else:
+                  _require(host == _PUT and p.path == '/upload/drive/v3/files', 'SESSION')
+                  fields = parse_qs(p.query, keep_blank_values=True, strict_parsing=True,
+                                    max_num_fields=32)
+                  _require(fields.get('uploadType') == ['resumable'] and
+                           len(fields.get('upload_id', [])) == 1 and fields['upload_id'][0],
+                           'SESSION_ID')
+              return p.path + ('?' + p.query if p.query else '')
+
+
+          def _request(host, url, method, data=None, content_range=None):
+              target = _target(url, host)
+              headers = {'Accept-Encoding': 'identity', 'Connection': 'close'}
+              if data is not None:
+                  headers['Content-Length'] = str(len(data))
+                  headers['Content-Type'] = ('application/octet-stream' if host == _PUT
+                                             else 'application/json; charset=utf-8')
+              if content_range:
+                  headers['Content-Range'] = content_range
+              client = http.client.HTTPSConnection(host, timeout=180 if host == _PUT else 370)
+              try:
+                  client.set_debuglevel(0)
+                  client.request(method, target, data, headers)
+                  resp = client.getresponse()
+                  location = resp.getheader('Location')
+                  _require(not location or (host == _POST and resp.status == 302), 'NO_REDIRECT')
+                  # PUT response bytes are not used as proof. The receiver checks Drive itself.
+                  body = b''
+                  if host != _PUT and resp.status == 200:
+                      body = resp.read(_MAX_RESPONSE + 1)
+                      _require(0 < len(body) <= _MAX_RESPONSE, 'RESPONSE_SIZE')
+                  return resp.status, location, resp.getheader('Range'), body
+              finally:
+                  client.close()
+
+
+          def _json(obj):
+              return json.dumps(obj, separators=(',', ':'), allow_nan=False, sort_keys=True)
+
+
+          def _unique(pairs):
+              obj = dict(pairs)
+              _require(len(obj) == len(pairs), 'DUPLICATE_FIELD')
+              return obj
+
+
+          def rpc(payload):
+              """Authenticate one fresh Apps Script request. Never follow a POST redirect as POST."""
+              try:
+                  key, url = os.environ['G11_AUTH'], os.environ['G11_ENDPOINT']
+                  _require(re.fullmatch(r'[A-Za-z0-9]{64}', key), 'AUTH_CONFIG')
+                  _require(type(payload) is dict and not {'ts', 'nonce', 'mac'}.intersection(payload),
+                           'RESERVED_FIELDS')
+                  body = _json(dict(payload, ts=int(time.time()), nonce=secrets.token_hex(16)))
+                  mac = hmac.new(key.encode(), body.encode(), hashlib.sha256).hexdigest()
+                  envelope = _json(dict(body=body, mac=mac)).encode()
+                  _require(len(envelope) < 4096, 'REQUEST_SIZE')
+                  code, location, _, data = _request(_POST, url, 'POST', envelope)
+                  if code == 302:
+                      code, _, _, data = _request(_READ, location, 'GET')
+                  _require(code == 200, 'RPC_STATUS')
+                  result = json.loads(data.decode('utf-8'), object_pairs_hook=_unique)
+                  _require(type(result) is dict and result.get('ok') is True, 'RPC_REJECTED')
+                  return result
+              except _Hold:
+                  raise
+              except Exception:
+                  pass
+              raise _Hold('RPC_HOLD')
+
+
+          def _position(code, span, size, start, end):
+              if code in (200, 201):
+                  _require(end == size, 'EARLY_COMPLETE')
+                  return size
+              _require(code == 308, 'UPLOAD_STATUS')
+              if span is None:
+                  offset = 0
+              else:
+                  match = re.fullmatch(r'bytes=0-(0|[1-9][0-9]{0,10})', span)
+                  _require(match, 'RANGE')
+                  offset = int(match[1]) + 1
+              _require(start <= offset <= end and offset < size, 'RANGE_BOUNDS')
+              return offset
+
+
+          def _resume(url, size, start, end):
+              code, _, span, _ = _request(_PUT, url, 'PUT', b'', f'bytes */{size}')
+              return _position(code, span, size, start, end)
+
+
+          def _put(url, size, start, data):
+              end = start + len(data)
+              try:
+                  code, _, span, _ = _request(_PUT, url, 'PUT', data,
+                                              f'bytes {start}-{end - 1}/{size}')
+              except (OSError, http.client.HTTPException):
+                  code = 0
+              # A lost acknowledgement is not permission to start a new upload.
+              if code == 0 or 500 <= code <= 599:
+                  return _resume(url, size, start, end)
+              return _position(code, span, size, start, end)
+
+
+          def _stamp(st):
+              _require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                       0 < st.st_size <= _LIMIT, 'FILE')
+              return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+          def _offset(result, size):
+              pos = result.get('offset')
+              _require(type(pos) is int and 0 <= pos <= size, 'OFFSET')
+              return pos
+
+
+          def _transfer(path, info):
+              _require(type(info) is dict and
+                       set(info) == {'tier', 'day', 'run', 'job', 'commit', 'cache', 'evidence'} and
+                       info['tier'] in ('NIGHT', 'DAY', 'TEST'), 'SOURCE')
+              test = info['tier'] == 'TEST'
+              day = dt.date.fromisoformat(info['day'])
+              _require(day.isoformat() == info['day'] and day >= dt.date(2026, 12, 26),
+                       'DAY')
+              for k in ('run', 'job', 'cache'):
+                  _require(type(info[k]) is int and 0 <= info[k] < 2**53 and
+                           (info[k] > 0 or (k == 'cache' and test)), 'ID')
+              _require(re.fullmatch('[0-9a-f]{40}', info['commit']) and
+                       re.fullmatch('[0-9a-f]{64}', info['evidence']), 'SOURCE_HASH')
+              original = _stamp(path.lstat())
+              size = original[2]
+              _require(not test or size <= 64 << 20, 'TEST_SIZE')
+              hashes = []
+              whole = hashlib.sha256()
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+                             'rb', buffering=0) as source:
+                  fd = source.fileno()
+
+                  def stable():
+                      _require(_stamp(os.fstat(fd)) == original == _stamp(path.lstat()), 'MUTATION')
+
+                  def read(pos, length):
+                      stable()
+                      buf = os.pread(fd, min(size - pos, length), pos)
+                      _require(len(buf) == min(size - pos, length), 'SHORT_READ')
+                      stable()
+                      return buf
+
+                  for pos in range(0, size, _BLOCK):
+                      block = read(pos, _BLOCK)
+                      if not test and pos == 0:
+                          _require(block[0] in (140, 141, 142, 195), 'PACKET')
+                      hashes.append(hashlib.sha256(block).hexdigest())
+                      whole.update(block)
+                      del block
+                  m = dict(info, size=size, sha=whole.hexdigest())
+                  stable()
+                  response = rpc(dict(op='begin', m=m))
+                  _require(response.get('sha', m['sha']) == m['sha'], 'BEGIN_SHA')
+                  pos = _offset(response, size)
+                  state = response.get('state')
+                  _require(state in ('upload', 'verify', 'done'), 'BEGIN_STATE')
+                  if state == 'upload':
+                      _require(pos < size, 'START')
+                      # The same session URL can be returned after a runner interruption.
+                      # Only Drive can certify which bytes are already in this session.
+                      pos = _resume(response['url'], size, pos, size)
+                      stalled = False
+                      while pos < size:
+                          next_pos = _put(response['url'], size, pos, read(pos, _CHUNK))
+                          stable()
+                          _require(next_pos > pos or not stalled, 'STALLED')
+                          stalled = next_pos == pos
+                          pos = next_pos
+                      pos = 0
+                  if state != 'done':
+                      _require(pos == size or pos % _BLOCK == 0, 'CHECK_ALIGNMENT')
+                      while pos < size:
+                          stable()
+                          start = pos // _BLOCK
+                          batch = hashes[start:start + 8]
+                          checked = rpc(dict(op='check', m=m, offset=pos, hashes=batch))
+                          pos = min(size, pos + len(batch) * _BLOCK)
+                          _require(_offset(checked, size) == pos, 'CHECK_OFFSET')
+                      stable()
+                      response = rpc(dict(op='finish', m=m))
+                  stable()
+                  _require(response.get('state') == 'done' and response.get('sha') == m['sha']
+                           and _offset(response, size) == size, 'FINISH')
+                  return m
+
+
+          def transfer(path: Path, info: dict):
+              """Return the measured manifest only after the receiver confirms the whole file."""
+              try:
+                  return _transfer(Path(path), info)
+              except _Hold:
+                  raise
+              except Exception:
+                  pass
+              raise _Hold('TRANSFER_HOLD')
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py' | sha256sum -c --status
+      - name: Prepare inventory.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/inventory.py" <<'G11PY'
+          # Read-only cache inventory for the approved relay only.
+          import datetime as dt, json, re, os, http.client
+          VERSION = '46ce5f7f79155d6ce67c125fbde42747e8302a1ee4bc9609b08cf3bcb98402b8'
+          PAYLOAD = '.relay-cache/state.tgz.gpg'
+          E=os.environ
+          MIB=1<<20
+          def need(ok, code):
+              if not ok:
+                  raise ValueError(code)
+
+
+          def call(path,token):
+              c=http.client.HTTPSConnection('api.github.com',timeout=40)
+              try:
+                  c.request('GET',path,headers={'User-Agent':'G11-backup','Authorization':'Bearer '+token,
+                            'Accept':'application/vnd.github+json','Accept-Encoding':'identity'})
+                  r=c.getresponse()
+                  need(r.status==200 and not r.getheader('Link'),'inventory_response')
+                  return json.loads(r.read(4194304))
+              finally:
+                  c.close()
+
+          REPO='tatsuuut/-g11-official-data-relay'
+          def inventory(proof):
+              info,key,start,end=proof
+              need(re.fullmatch(r'g11-state-v4-published-\d{4}-\d\d-\d\d-[1-9][0-9]*',key),'name')
+              page=call('/repos/'+REPO+'/actions/caches?per_page=100&key='+key,E['GH_TOKEN'])
+              rows=page['actions_caches']
+              need(0<len(rows)==page['total_count']<=100 and len({r['id'] for r in rows})==len(rows),'inventory')
+              # The relay writes a pre-publication checkpoint under the same prefix.
+              # It is never an alternative to the final, receipt-bearing state.
+              exact=[r for r in rows if r['key']==key]
+              interim=[r for r in rows if r['key']==key+'-1-checkpoint']
+              need(len(exact)==1 and len(interim)<=1 and len(rows)==1+len(interim),'ambiguity')
+              r=exact[0]
+              date=dt.datetime.fromisoformat
+              need(r['key']==key and r['version']==VERSION and r['ref']=='refs/heads/main'
+                   and type(r['id']) is int and r['id']>0 and 0<r['size_in_bytes']<=6<<30
+                   and date(start)<=date(r['created_at'])<date(end)+dt.timedelta(seconds=1),'generation')
+              if interim:
+                  c=interim[0]
+                  need(c['version']==VERSION and c['ref']==r['ref'] and type(c['id']) is int and c['id']>0
+                       and 0<c['size_in_bytes']<=6<<30 and date(c['created_at'])<date(r['created_at']),'checkpoint')
+              return {k:r[k] for k in ('id','ref','key','version','size_in_bytes','created_at')}
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py' | sha256sum -c --status
+      - name: Prepare chooser.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/chooser.py" <<'G11PY'
+          """Read-only GitHub discovery. No cache lookups or writes."""
+          import datetime as dt
+          import json
+          import subprocess
+
+          from night import JST, REPO, JOB_STEPS, number, pin, stamp
+          from selection import select, final_step
+
+          BASE = 'repos/'+REPO+'/'
+          ACTIONS = BASE+'actions/'
+          FIRST = dt.date(2026,12,26)
+          WORKFLOW = 356761626
+          # Public relay 377863f4d957924a5954c05a13b71dfb91e7e033.
+          BLOBS = {
+              '.github/workflows/g11-free-runner.yml': '4d294f646092144b8525156b2d3838279d625a1e',
+              'scripts/daily_runtime_delivery_v1.py': '1210123338e813189494c818a03e6a933e7319af',
+              '.github/actions/g11-publication-checkpoint/action.yml': 'd1a99f4bed9fab235103f8e08f970df3328a90c1',
+              'scripts/encrypt_runtime_state_v1.py': '29f2c040267a0652e2574bad5b9922f6a52a7664',
+          }
+
+
+          def _gh(path):
+              return subprocess.run(['gh','api','--hostname','github.com',path],
+                  stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                  check=True,timeout=90).stdout.decode('utf-8')
+
+
+          def _require(ok, reason):
+              if not ok:
+                  raise RuntimeError(reason)
+
+
+          def _reviewed(commit, query):
+              _require(pin(commit,40),'BAD_COMMIT')
+              obj=json.loads(query(BASE+'git/trees/'+commit+'?recursive=1'))
+              _require(obj['truncated'] is False, 'INCOMPLETE_TREE')
+              found={}
+              for item in obj['tree']:
+                  name=item['path']
+                  if name in BLOBS:
+                      _require(name not in found and item['type']=='blob' and item['mode']=='100644',
+                               'UNEXPECTED_BLOB')
+                      found[name]=item['sha']
+              _require(found==BLOBS,'REVIEW_RELAY_CHANGES')
+
+
+          def _runs(trigger, day, now, query):
+              if trigger:
+                  run=json.loads(query(ACTIONS+'runs/'+str(trigger)))
+                  _require(run['id']==trigger,'RUN_ID')
+                  return [run]
+              def utc(t):
+                  return t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+              lo=dt.datetime.combine(day,dt.time.min,JST)
+              interval=utc(lo)+'..'+utc(now)
+              path=ACTIONS+'workflows/%d/runs?branch=main&status=success&created=%s&per_page=100&page='%(WORKFLOW,interval)
+              rows={}
+              total=None
+              for page in range(1,11):
+                  response=json.loads(query(path+str(page)))
+                  if total is None:
+                      total=response['total_count']
+                  batch=response['workflow_runs']
+                  _require(type(total) is int and 0<=total==response['total_count']<1000
+                           and len(batch)==min(100,total-len(rows)),'INCOMPLETE_RUN_LIST')
+                  for row in batch:
+                      _require(number(row['id']) and row['id'] not in rows,'UNSTABLE_RUN_LIST')
+                      rows[row['id']]=row
+                  if len(rows)==total:
+                      break
+              _require(len(rows)==total,'PARTIAL_RUN_LIST')
+              return sorted(rows.values(),key=lambda r:(stamp(r['created_at']),r['id']),reverse=True)
+
+
+          def _possible(run, day, wanted, now):
+              if (run['workflow_id']!=WORKFLOW or run['head_branch']!='main'
+                  or run['status']!='completed' or run['conclusion']!='success'
+                  or run['run_attempt']!=1 or not number(run['id']) or not pin(run['head_sha'],40)):
+                  return False
+              created=stamp(run['created_at']).astimezone(JST)
+              if not day<=created.date()<=now.date() or created>now:
+                  return False
+              if run['event']=='schedule':
+                  # In the pinned workflow scheduled NIGHT only occurs on the overnight
+                  # boundary. Do not spend a job query on every completed daytime cron.
+                  updated=stamp(run['updated_at']).astimezone(JST) if run.get('updated_at') else None
+                  if wanted=='NIGHT' and updated and created.date()==updated.date():
+                      if 2<=created.hour and updated.hour<22:
+                          return False
+                  return True
+              if run['event']!='workflow_dispatch':
+                  return False
+              phases=('morning','predeadline') if wanted=='DAY' else ('night',)
+              return run['display_title'] in {'LIVE-'+p+'-'+d for p in phases for d in ('',day.isoformat())}
+
+
+          def choose(trigger, wanted, now, query=_gh):
+              """Return (info, exact key, save start, save end), or None when not due.
+
+              A positive trigger restricts the search to that event only. A scheduled
+              search selects the newest eligible DAY or an unambiguous NIGHT. Transport,
+              integrity, review and ambiguity errors propagate, never converted to gaps.
+              """
+              if not (type(trigger) is int and 0<=trigger<2**63 and wanted in ('DAY','NIGHT')
+                      and isinstance(now,dt.datetime) and now.utcoffset() is not None):
+                  raise ValueError('CHOOSER_INPUT')
+              now=now.astimezone(JST)
+              day=now.date()-dt.timedelta(days=int(wanted=='NIGHT' and now.hour<22))
+              if day<FIRST:
+                  return None
+              selected=None
+              reviewed=set()
+              for run in _runs(trigger,day,now,query):
+                  if not _possible(run,day,wanted,now):
+                      continue
+                  rid=run['id']
+                  result=json.loads(query(ACTIONS+'runs/%d/jobs?per_page=100'%rid))
+                  jobs=result['jobs']
+                  _require(len(jobs)==result['total_count'] and len({j['id'] for j in jobs})==len(jobs),
+                           'PARTIAL_JOB_LIST')
+                  possible=[]
+                  for job in jobs:
+                      if job['name'] not in ('runtime',run.get('display_title')) or job['conclusion']!='success':
+                          continue
+                      _require(number(job['id']) and job['run_id']==rid,'JOB_ID')
+                      try:
+                          saved=final_step(job)
+                      except ValueError:
+                          continue
+                      # Many successful short LIVE runs end with only an intermediate
+                      # checkpoint. Download the full log only for plausible final saves.
+                      names={s['name'] for s in job['steps'] if s['conclusion']=='success'}
+                      if set(JOB_STEPS[:4]+JOB_STEPS[-1:])<=names:
+                          possible.append((job,saved))
+                  _require(len(possible)<=1,'AMBIGUOUS_JOB')
+                  if not possible:
+                      continue
+                  job,saved=possible[0]
+                  commit=run['head_sha']
+                  if commit not in reviewed:
+                      _reviewed(commit,query)
+                      reviewed.add(commit)
+                  log=query(ACTIONS+'jobs/%d/logs'%job['id'])
+                  _require(isinstance(log,str) and bool(log.strip()),'EMPTY_JOB_LOG')
+                  try:
+                      info=select(run,job,log,day.isoformat(),commit)
+                  except ValueError:
+                      continue
+                  if info['tier']!=wanted:
+                      continue
+                  _require(selected is None,'AMBIGUOUS_NIGHT')
+                  key='g11-state-v4-published-%s-%d'%(day,rid)
+                  selected=(info,key,saved['started_at'],saved['completed_at'])
+                  if wanted=='DAY':
+                      break
+              return selected
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '4d3fa7ec976aa8d9252b2c048dcee798e8f6bbb16c600f56f937d98059461e24  chooser.py' | sha256sum -c --status
+      - name: Prepare backup.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/backup.py" <<'G11PY'
+          """Independent encrypted backup. Only fixed safe status labels are printed."""
+          import datetime as dt
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import stat
+          import sys
+          sys.path.insert(0,str(Path(__file__).resolve().parent))
+          from inventory import inventory, need, PAYLOAD, REPO
+          from night import JST
+          from sender import transfer, rpc, _Hold
+          from chooser import choose
+
+          E=os.environ
+
+          def output(**values):
+              with open(E['GITHUB_OUTPUT'],'a') as f:
+                  for k,v in values.items():
+                      need('\n' not in str(v),'output')
+                      f.write(f'{k}={v}\n')
+
+          def submit(f,info):
+              m=transfer(f,info)
+              need(m['tier']==info['tier'] and m['day']==info['day'],'origin')
+              print('G11_DRIVE_FULL_VERIFIED',info['tier'],info['day'],'source_run',info['run'],
+                    'checked_bytes',m['size'],'sha256',m['sha'])
+
+          def main(stage):
+              need(E['GITHUB_REF']=='refs/heads/main' and E['GITHUB_REPOSITORY_ID']=='1367703708'
+                   and E['GITHUB_REPOSITORY']==REPO and E['RUNNER_ENVIRONMENT']=='github-hosted'
+                   and E['GITHUB_WORKFLOW_SHA']==E['GITHUB_SHA'] and not E.get('RUNNER_DEBUG'),'run')
+              now=dt.datetime.now(JST)
+              plan=Path(E['RUNNER_TEMP'])/'drive-plan.json'
+              day=now.date().isoformat()
+              if stage=='test':
+                  need(E['GITHUB_EVENT_NAME']=='workflow_dispatch' and E['GITHUB_ACTOR_ID']=='320783670','test')
+                  f=Path(E['RUNNER_TEMP'])/'g11-test-only'
+                  data=hashlib.shake_256(('G11-test-only-'+day).encode()).digest(33554449)
+                  # The source is synthetic and reproducible. It can never enter a regular slot.
+                  with f.open('xb') as dest:dest.write(data)
+                  submit(f,dict(tier='TEST',day=day,run=int(E['GITHUB_RUN_ID']),job=1,cache=0,
+                           commit=E['GITHUB_SHA'],evidence=hashlib.sha256(data).hexdigest()))
+              elif stage=='choose':
+                  need(not os.listdir('.'),'workspace')
+                  trigger=int(E.get('SOURCE_RUN','') or 0)
+                  tier='NIGHT' if now.hour>=22 or now.hour<6 else 'DAY'
+                  if tier=='NIGHT' and now.hour<6:day=(now.date()-dt.timedelta(days=1)).isoformat()
+                  if day<'2026-12-26':
+                      print('G11_BEFORE_START');return
+                  existing=rpc(dict(op='status',m=dict(day=day,tier=tier)))
+                  if existing['state']=='done':
+                      print('G11_SLOT_ALREADY_VERIFIED',tier,day);return
+                  if existing['state'] in ('upload','verify'):
+                      trigger=existing['run']
+                      need(type(trigger) is int and trigger>0,'pending')
+                  else:need(existing['state']=='empty','pending')
+                  proof=choose(trigger,tier,now)
+                  if not proof:
+                      need(existing['state']=='empty','resume')
+                      print('G11_NO_VERIFIED_SOURCE',tier,day);return
+                  info,key,start,end=proof
+                  need(info['tier']==tier and info['day']==day,'day')
+                  row=inventory(proof)
+                  need(shutil.disk_usage('.').free>row['size_in_bytes']*2+400000000,'space')
+                  raw=json.dumps([proof,row],sort_keys=True).encode()
+                  with plan.open('xb') as f:f.write(raw)
+                  output(key=key,seal=hashlib.sha256(raw).hexdigest())
+              elif stage=='send':
+                  raw=plan.read_bytes()
+                  need(hashlib.sha256(raw).hexdigest()==E['SEAL'],'seal')
+                  proof,row=json.loads(raw)
+                  info,key,start,end=proof
+                  need(E['HIT']=='true' and E['PRIMARY']==E['MATCHED']==key,'exact')
+                  need(inventory(proof)==row,'changed')
+                  f=Path(PAYLOAD)
+                  need(os.listdir('.')==['.relay-cache'] and stat.S_ISDIR(f.parent.lstat().st_mode)
+                       and os.listdir(f.parent)==['state.tgz.gpg'] and f.lstat().st_uid==os.getuid(),'file')
+                  submit(f,dict(info,cache=row['id']))
+              else:raise ValueError()
+
+          if __name__=='__main__':
+              os.umask(0o077)
+              try:main(sys.argv[1])
+              except _Hold as err:
+                  print('G11_DRIVE_HOLD',str(err));sys.exit(1)
+              except Exception as err:
+                  print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '44b81c3d0af13753fc4cd6a791b69da12b0a7bb610dd12c2b1eb75103fd18c45  backup.py' | sha256sum -c --status
+      - name: Test with a synthetic file only
+        if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 15
+        env:
+          G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
+          G11_AUTH: ${{ secrets.G11_DRIVE_AUTH_V3 }}
+        run: /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" test
+      - name: Check published generation and daily slot
+        id: candidate
+        if: github.event_name != 'workflow_dispatch'
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
+          G11_AUTH: ${{ secrets.G11_DRIVE_AUTH_V3 }}
+        run: /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" choose
+      - name: Read only the selected final encrypted state
+        id: exact
+        if: steps.candidate.outputs.key != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        timeout-minutes: 10
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: ${{ steps.candidate.outputs.key }}
+          fail-on-cache-miss: 'true'
+          enableCrossOsArchive: 'false'
+      - name: Deposit and confirm every byte was read again
+        if: steps.candidate.outputs.key != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HIT: ${{ steps.exact.outputs.cache-hit }}
+          PRIMARY: ${{ steps.exact.outputs.cache-primary-key }}
+          MATCHED: ${{ steps.exact.outputs.cache-matched-key }}
+          SEAL: ${{ steps.candidate.outputs.seal }}
+          G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
+          G11_AUTH: ${{ secrets.G11_DRIVE_AUTH_V3 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP" && sha256sum --check --status <<'G11SUM'
+          aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
+          4a9158e1cdad005f6db0138ee3f44c07beafb4fcc04dcf71dd8a91c4121a5b70  selection.py
+          121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py
+          20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py
+          4d3fa7ec976aa8d9252b2c048dcee798e8f6bbb16c600f56f937d98059461e24  chooser.py
+          44b81c3d0af13753fc4cd6a791b69da12b0a7bb610dd12c2b1eb75103fd18c45  backup.py
+          G11SUM
+          )
+          /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
+
