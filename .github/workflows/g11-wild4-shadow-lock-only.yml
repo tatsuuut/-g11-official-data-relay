@@ -896,10 +896,10 @@ jobs:
           headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'}
           def get(path):
               with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers),timeout=45) as r: return r.read()
-          # A missing prediction day must not erase the last verified model registry.
+          # Search the 30-day ledger window for the last verified model registry.
           # Do not skip an existing but unverified registry, or import any old race LOCK.
           selected=None
-          for gap_days in range(1,8):
+          for gap_days in range(1,31):
               previous=(date.fromisoformat(os.environ['OPERATIONAL_DATE'])-timedelta(days=gap_days)).isoformat()
               name='g11-wild4-'+previous.replace('-','')+'-future-oos-locks-encrypted'
               items=json.loads(get('/actions/artifacts?name='+name+'&per_page=100'))['artifacts']

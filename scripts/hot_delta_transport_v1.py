@@ -379,7 +379,7 @@ def fetch_stored_rescue(origin: str, day: str) -> tuple[dict, dict[str, str], by
     return feed, headers, raw
 
 
-def unversioned_no_body_exclusion(row: dict) -> bool:
+def unversioned_no_body_exclusion(row: dict, *, night: bool = False) -> bool:
     """Only an explicit nonresearch exclusion with no formal prediction proof.
 
     Empty/malformed versions or a partial live object are not absence. Keep
@@ -387,7 +387,8 @@ def unversioned_no_body_exclusion(row: dict) -> bool:
     them. A valid excluded SG prediction also keeps its ordinary CAS version.
     """
     return (row.get("formal_status") == "EXCLUDED"
-            and row.get("exclusion_reason") == "BODY_NOT_GENERATED"
+            and (row.get("exclusion_reason") == "BODY_NOT_GENERATED"
+                 or (night and row.get("exclusion_reason") == "NONSTANDARD_DISTANCE"))
             and row.get("research_eligible") is False
             and all(row.get(field) is None for field in (
                 "p3_snapshot_sha256", "p3_morning_snapshot_sha256",
@@ -395,15 +396,16 @@ def unversioned_no_body_exclusion(row: dict) -> bool:
 
 
 def night_no_body_base_version(prior: dict, row: dict, day: str,
-                               base_sha: str) -> str | None:
+                               base_sha: str, *, night: bool = False) -> str | None:
     """Use the verified stored feed's CAS only for an unchanged no-body identity.
 
     This is a transport version, never a prediction snapshot or a new LOCK.
     The receiver must independently verify the stored BASE_FEED_SHA and scope.
     """
     from datetime import datetime
-    if (not unversioned_no_body_exclusion(prior)
-            or not unversioned_no_body_exclusion(row)
+    if (not unversioned_no_body_exclusion(prior, night=night)
+            or not unversioned_no_body_exclusion(row, night=night)
+            or prior.get("exclusion_reason") != row.get("exclusion_reason")
             or row.get("date_jst") != day
             or any(type(row.get(field)) is not type(prior.get(field))
                    or row.get(field) != prior.get(field) for field in (
@@ -505,7 +507,7 @@ def create_delta(incoming: dict, accepted: dict, base_sha: str, research_project
                    or prior.get("p3_snapshot_sha256") or independent_version)
         if incoming["stage"] == "NIGHT":
             if version is None:
-                version = night_no_body_base_version(prior, row, day, base_sha)
+                version = night_no_body_base_version(prior, row, day, base_sha, night=True)
             if not isinstance(version, str) or re.fullmatch(r"[a-f0-9]{64}", version) is None:
                 raise RuntimeError("HOT_NIGHT_RACE_VERSION:" + row["key"])
         changes.append({"RACE_KEY": row["key"], "EXPECTED_RACE_VERSION": version, "CHANGED_FIELDS": fields})
