@@ -604,8 +604,11 @@ jobs:
           if {p.name for p in ledger.iterdir()} != {'model-registry'}:
               raise SystemExit('OLD_LOCK_OR_BINDING_PRESENT')
           expected=life.read(life.state_path(ledger))['active']
-          selected=life.bind_day(ledger,temp/'absent-base',temp/'absent-candidate','2026-12-28',
-              previous_night_complete=False, now=datetime.now(timezone.utc))
+          now=datetime.now(timezone.utc)
+          today=now.astimezone(life.JST).date().isoformat()
+          print('WILD4_DISPOSABLE_BIND_DAY='+today)
+          selected=life.bind_day(ledger,temp/'absent-base',temp/'absent-candidate',today,
+              previous_night_complete=False, now=now)
           if life.model_info(selected) != expected:
               raise SystemExit('RECOVERED_MODEL_CHANGED')
           _,_,path=future.verified_candidate(selected)
