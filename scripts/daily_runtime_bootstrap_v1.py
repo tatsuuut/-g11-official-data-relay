@@ -198,15 +198,23 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.action == "route":
-        # Explicitly excluded incidents may not re-enter via a delayed cron.
+        value = recovery_route(args.state_root, args.operational_date, args.phase)
+        # Preserve the ordinary registered LIVE/NIGHT path. Apply the incident
+        # guard also when a retained authority selected delayed recovery.
         if os.environ.get("GITHUB_ACTIONS") == "true" and args.phase in {"morning","predeadline","auto","same-day-rescue"}:
             local = datetime.now(timezone(timedelta(hours=9)))
-            if local.hour >= 8 and args.operational_date == local.date().isoformat() and not (args.state_root / "daily-runtime" / args.operational_date / "authority.json").is_file():
+            parent = args.state_root / "daily-runtime" / args.operational_date / "authority.json"
+            if (local.hour >= 8 and args.operational_date == local.date().isoformat()
+                    and (not parent.is_file() or value["phase"] == "same-day-rescue")):
                 from morning_guard_v1 import read_site, ORIGIN
                 day_status = read_site(ORIGIN, 'day-validity', args.operational_date)
-                if day_status.get('normal_operation_eligible') is False or day_status.get('status') == 'NO_CANONICAL_MORNING':
-                    raise RuntimeError("EXCLUDED_DAY")
-        value = recovery_route(args.state_root, args.operational_date, args.phase)
+                if (day_status.get("schema") != "G11_DAY_VALIDITY_V1" or day_status.get("date") != args.operational_date
+                        or day_status.get("status") not in {"UNVERIFIED","CANONICAL_MORNING_CONFIRMED"}):
+                    raise RuntimeError("EXCLUDED_OR_UNKNOWN_DAY")
+                if (day_status.get("normal_operation_eligible") is False or
+                        (value["phase"] == "same-day-rescue" and (day_status.get("evidence") or
+                         read_site(ORIGIN, "feed", args.operational_date) is not None))):
+                    raise RuntimeError("EXCLUDED_OR_PUBLISHED_DAY")
     elif args.action == "prepare":
         value = prepare(args.state_root, args.operational_date, args.phase, args.source_root)
     elif args.action == "freeze":

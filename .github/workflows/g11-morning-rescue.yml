@@ -552,7 +552,7 @@ jobs:
           from pathlib import Path
           from daily_runtime_delivery_v1 import deliver
           receipt = deliver(Path(".relay-state"), Path(os.environ["FEED"]),
-                            os.environ["G11_APP_ORIGIN"], include_optional_inputs=False)
+                            os.environ["G11_APP_ORIGIN"], attempts=1, include_optional_inputs=False)
           assert receipt["site_get_readback"] == "PASS" and receipt["phase"] == "MORNING"
           PYDELIVER
       - name: Confirm same-day run, nonempty predictions, and public digest
