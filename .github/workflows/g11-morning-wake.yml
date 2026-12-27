@@ -1,0 +1,34 @@
+name: G11 dated morning wake
+on:
+  push:
+    branches: [main]
+    paths: [ops/morning-start.txt, ops/morning-wake.txt]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  request:
+    if: >-
+      github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && vars.G11_RELAY_ENABLED == 'true' &&
+      (startsWith(github.event.head_commit.message, '[g11-morning-wake] ') ||
+       startsWith(github.event.head_commit.message, '[g11-morning-start] '))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    concurrency:
+      group: g11-predeadline-critical-watchdog
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 scripts/audit_public_surface.py
+      - name: Admit at most one current request
+        env:
+          G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
+          G11_MORNING_ENABLED: ${{vars.G11_RELAY_ENABLED}}
+          G11_EXCLUDED_DATES: ${{vars.G11_EXCLUDED_DATES}}
+          GH_TOKEN: ${{github.token}}
+          COMMIT_MESSAGE: ${{github.event.head_commit.message}}
+          LANE: ${{ startsWith(github.event.head_commit.message, '[g11-morning-start] ') && 'normal' || 'rescue' }}
+        run: python3 scripts/morning_guard_v1.py "$LANE"
