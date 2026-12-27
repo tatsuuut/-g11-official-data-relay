@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from daily_runtime_delivery_v1 import ORIGIN
+from morning_start_v1 import MORNING_START, RESCUE_START
 from predeadline_dispatch_v1 import Client, NoRedirect, REPOSITORY, JST, ACTIVE
 
 NORMAL = 'g11-free-runner.yml'
@@ -28,9 +29,9 @@ def now_jst():
 
 def window(now, day, lane, *, begin=True):
     require(lane in MARKERS and now.utcoffset() == timedelta(hours=9), 'MORNING_CLOCK')
-    clock = now.hour * 60 + now.minute
-    return now.date().isoformat() == day and (382 if lane == 'rescue' else 380) <= clock < (
-        455 if lane == 'rescue' and begin else 480)
+    opening = RESCUE_START if lane == 'rescue' else MORNING_START
+    return (now.date().isoformat() == day and now.time() >= opening and
+            now.hour * 60 + now.minute < (455 if lane == 'rescue' and begin else 480))
 
 
 def read_site(origin, name, day):
@@ -110,7 +111,7 @@ def status(origin, day):
 
 
 def runs(client, day, target):
-    since = datetime.fromisoformat(day + 'T06:20:00+09:00').astimezone(timezone.utc)
+    since = datetime.combine(datetime.fromisoformat(day).date(), MORNING_START, JST).astimezone(timezone.utc)
     stamp = since.strftime('%Y-%m-%dT%H:%M:%SZ')
     result = []
     for workflow in (NORMAL, RESCUE):

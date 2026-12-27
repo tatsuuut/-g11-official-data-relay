@@ -307,20 +307,20 @@ class WatchdogTests(unittest.TestCase):
                "GH_TOKEN":"fixture", "GITHUB_REPOSITORY":REPOSITORY, "G11_APP_ORIGIN":"https://example.invalid"}
         base, _, _ = self.allocation_case()
         base.update(workflow_id=356761626, name="runtime sync", event="schedule",
-                    display_title="runtime sync", created_at="2026-12-26T21:20:00Z")
+                    display_title="runtime sync", created_at="2026-12-26T17:15:00Z")
         job = dict(name="runtime", run_id=base["id"], steps=[{"name":"Restore"}], conclusion="failure")
         for hhmm, changes, expected in [
-                ("06:28", {}, True),
-                ("06:28", dict(event="workflow_dispatch",display_title="LIVE-morning-2026-12-27"), True),
-                ("06:21", {}, False), ("07:35", {}, False),
-                ("06:28", dict(event="workflow_dispatch",display_title="LIVE-dry-run-"), False),
-                ("06:28", dict(created_at="2026-12-25T21:20:00Z"), False),
-                ("06:28", dict(workflow_id=469744266), False),
-                ("06:28", dict(head_branch="test"), False),
-                ("06:28", dict(run_attempt=2), False),
-                ("06:28", dict(conclusion="cancelled"), False),
-                ("06:28", dict(status="in_progress",conclusion=None), False),
-                ("06:28", dict(conclusion="success"), False)]:
+                ("02:23", {}, True),
+                ("02:23", dict(event="workflow_dispatch",display_title="LIVE-morning-2026-12-27"), True),
+                ("02:16", {}, False), ("07:35", {}, False),
+                ("02:23", dict(event="workflow_dispatch",display_title="LIVE-dry-run-"), False),
+                ("02:23", dict(created_at="2026-12-25T17:15:00Z"), False),
+                ("02:23", dict(workflow_id=469744266), False),
+                ("02:23", dict(head_branch="test"), False),
+                ("02:23", dict(run_attempt=2), False),
+                ("02:23", dict(conclusion="cancelled"), False),
+                ("02:23", dict(status="in_progress",conclusion=None), False),
+                ("02:23", dict(conclusion="success"), False)]:
             run = {**base, **changes}
             now = datetime.fromisoformat("2026-12-27T" + hhmm + ":00+09:00")
             with self.subTest(hhmm=hhmm,changes=changes), mock.patch.dict("os.environ",env,clear=True),                  mock.patch("predeadline_watchdog_v1.Path.read_text",return_value=json.dumps({"workflow_run":run})),                  mock.patch("predeadline_watchdog_v1._get",side_effect=[run,{"jobs":[job]}]),                  mock.patch("morning_guard_v1.request_morning",return_value="MORNING_ALREADY_PUBLISHED") as guard,                  mock.patch("predeadline_watchdog_v1._post") as post:
@@ -333,24 +333,24 @@ class WatchdogTests(unittest.TestCase):
 
     def test_december_floor_preserves_night_and_ignores_early_morning_allocation(self):
         run, jobs, annotations = self.allocation_case()
-        run.update(created_at="2026-12-03T21:17:00Z", event="schedule")
-        for now in ("06:19:59", "06:20:00"):
-            self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T" + now + "+09:00"),
+        run.update(created_at="2026-12-27T17:12:00Z", event="schedule")
+        for now in ("02:14:59", "02:15:00"):
+            self.assertEqual(self.retry(run, jobs, annotations, "2026-12-28T" + now + "+09:00"),
                              "MORNING_WINDOW_CLOSED")
-        run.update(event="workflow_dispatch", display_title="LIVE-night-2026-12-03")
-        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T06:19:59+09:00"),
+        run.update(event="workflow_dispatch", display_title="LIVE-night-2026-12-27")
+        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-28T02:14:59+09:00"),
                          "RETRY_ALLOCATION")
-        run.update(created_at="2026-12-03T21:20:00Z", display_title="LIVE-morning-2026-12-04")
-        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T06:21:59+09:00"),
+        run.update(created_at="2026-12-27T17:15:00Z", display_title="LIVE-morning-2026-12-28")
+        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-28T02:16:59+09:00"),
                          "MORNING_WINDOW_CLOSED")
-        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T06:22:00+09:00"),
+        self.assertEqual(self.retry(run, jobs, annotations, "2026-12-28T02:17:00+09:00"),
                          "RETRY_ALLOCATION")
 
     def test_watchdog_never_falls_back_to_normal_morning_or_live_when_guard_holds(self):
         origin = "https://example.invalid"
-        for clock, decision in (("06:21:59", "OUTSIDE_MORNING_WINDOW"),
-                                ("06:22:00", "ACTIVE_RUNTIME"), ("06:32:00", "MORNING_RETRY_LIMIT"),
-                                ("06:42:00", "EXCLUDED_DAY"), ("07:35:00", "OUTSIDE_MORNING_WINDOW")):
+        for clock, decision in (("02:16:59", "OUTSIDE_MORNING_WINDOW"),
+                                ("02:17:00", "ACTIVE_RUNTIME"), ("02:27:00", "MORNING_RETRY_LIMIT"),
+                                ("02:37:00", "EXCLUDED_DAY"), ("07:35:00", "OUTSIDE_MORNING_WINDOW")):
             now = datetime.fromisoformat("2026-12-27T" + clock + "+09:00")
             with self.subTest(decision=decision), mock.patch("morning_guard_v1.request_morning", return_value=decision) as guard, \
                  mock.patch("predeadline_watchdog_v1._get") as get, mock.patch("predeadline_watchdog_v1._post") as post:
@@ -360,7 +360,7 @@ class WatchdogTests(unittest.TestCase):
                 post.assert_not_called()
 
     def test_guard_error_never_sends_another_request(self):
-        now = datetime.fromisoformat("2026-12-27T06:22:00+09:00")
+        now = datetime.fromisoformat("2026-12-27T02:17:00+09:00")
         with mock.patch("morning_guard_v1.request_morning", side_effect=TimeoutError) as guard, \
              mock.patch("predeadline_watchdog_v1._post") as post:
             with self.assertRaises(TimeoutError):

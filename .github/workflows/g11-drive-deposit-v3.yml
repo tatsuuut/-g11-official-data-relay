@@ -711,7 +711,7 @@ jobs:
           # Only the independent source needs these additional pins. No executable source is downloaded.
           PINS = {
               PATH: '4a73af4aa884c487d1045f96c2c338aa7011e6e6',
-              'scripts/morning_guard_v1.py': '3ee0e56a8673b82100105c4fb09c02fad30525f7',
+              'scripts/morning_guard_v1.py': '3fdc4056a0a5ef6d3040c4cf9302017912428177',
               'scripts/hot_delta_transport_v1.py': '413b0729ef2e8593a477f345648d532dfbf17a72',
           }
 
@@ -719,6 +719,13 @@ jobs:
           def trial_open(when):
               here = when.astimezone(JST)
               return here.date().isoformat() == TRIAL and 6 <= here.hour < 12
+
+
+          def trial_source(when, *, independent=False):
+              # The verified source may predate the receiver's 06:00 opening.
+              here = when.astimezone(JST)
+              first = dt.time(2, 17 if independent else 15)
+              return here.date().isoformat() == TRIAL and first <= here.time() < dt.time(12)
 
 
           def possible(run, now):
@@ -735,7 +742,7 @@ jobs:
                   if repo.get('id') != 1367703708 or repo.get('full_name') != REPO:
                       return False
               created = stamp(run['created_at'])
-              return trial_open(created) and created <= now
+              return trial_source(created, independent=True) and created <= now
 
 
           def _steps(job, names):
@@ -807,7 +814,7 @@ jobs:
                   raise ValueError('RESCUE_PROOF_HOLD') from None
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'e2e1de7f9a7cd553bdd693e59738e3718c8e1ed1e3d221780d8ca45d65a44b29  rescue.py' | sha256sum -c --status
+          echo '8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py' | sha256sum -c --status
       - name: Prepare chooser.py
         shell: bash
         run: |
@@ -829,9 +836,10 @@ jobs:
           ACTIONS = BASE+'actions/'
           FIRST = dt.date(2026,12,26)
           WORKFLOW = 356761626
-          # Public relay 377863f4d957924a5954c05a13b71dfb91e7e033.
+          # Reviewed public relay blobs with 02:15 JST MORNING.
           BLOBS = {
-              '.github/workflows/g11-free-runner.yml': '4d294f646092144b8525156b2d3838279d625a1e',
+              'scripts/morning_start_v1.py': '74df50761501f27bbb1e1009a82d6864830ab259',
+              '.github/workflows/g11-free-runner.yml': '2bc8904525f480c0640b0eff1bbf6e6fb9b51620',
               'scripts/daily_runtime_delivery_v1.py': '1210123338e813189494c818a03e6a933e7319af',
               '.github/actions/g11-publication-checkpoint/action.yml': 'd1a99f4bed9fab235103f8e08f970df3328a90c1',
               'scripts/encrypt_runtime_state_v1.py': '29f2c040267a0652e2574bad5b9922f6a52a7664',
@@ -1003,7 +1011,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'dc77987ba614538a11362c1327d07293b77ea42459caa5d9471993627e52d14e  chooser.py' | sha256sum -c --status
+          echo '20d19a4fcc05594e06cdab4872da3002c7763ad655368b3cfd66dcc44c6e1728  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1026,7 +1034,7 @@ jobs:
           from sender import transfer, rpc, _Hold
           from chooser import choose, slot_date
 
-          from rescue import TRIAL, trial_open, TITLE as RESCUE_TITLE
+          from rescue import TRIAL, trial_open, trial_source, TITLE as RESCUE_TITLE
 
           E=os.environ
 
@@ -1048,7 +1056,7 @@ jobs:
           def validate_window(now,info,start,end):
               if info['tier']=='NIGHT':return
               need(info['tier']=='DAY' and info['day']==TRIAL and trial_open(now)
-                   and trial_open(stamp(start)) and trial_open(stamp(end)), 'trial_closed')
+                   and trial_source(stamp(start)) and trial_source(stamp(end)), 'trial_closed')
 
           def output(**values):
               with open(E['GITHUB_OUTPUT'],'a') as f:
@@ -1129,7 +1137,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'b980f7b6b28f1cd9d74bc4863db9e4e9dc988695729168653c1bef1d2ebb1f65  backup.py' | sha256sum -c --status
+          echo 'd73fb5209d1495e85b806b60d412a830856b1653b92da44dd0f2644c4810d28b  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1177,9 +1185,9 @@ jobs:
           1c6251d885964f94aa9f0642597cb7ebb6d511491c2279b439a6b0acbd958570  selection.py
           121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py
           20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py
-          e2e1de7f9a7cd553bdd693e59738e3718c8e1ed1e3d221780d8ca45d65a44b29  rescue.py
-          dc77987ba614538a11362c1327d07293b77ea42459caa5d9471993627e52d14e  chooser.py
-          b980f7b6b28f1cd9d74bc4863db9e4e9dc988695729168653c1bef1d2ebb1f65  backup.py
+          8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
+          20d19a4fcc05594e06cdab4872da3002c7763ad655368b3cfd66dcc44c6e1728  chooser.py
+          d73fb5209d1495e85b806b60d412a830856b1653b92da44dd0f2644c4810d28b  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send

@@ -88,7 +88,7 @@ class GuardTests(unittest.TestCase):
                                      clock=kwargs.get('clock', lambda: at(when)))
 
     def test_zero_runs_dispatches_only_selected_lane_after_two_checks(self):
-        for lane, workflow, when in [('normal', NORMAL, '06:20'), ('rescue', RESCUE, '06:22')]:
+        for lane, workflow, when in [('normal', NORMAL, '02:15'), ('rescue', RESCUE, '02:17')]:
             with self.subTest(lane=lane):
                 self.posts.clear()
                 self.site.reset_mock()
@@ -132,6 +132,14 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.request(), 'DISPATCH_MORNING')
         self.assertEqual(len(self.posts), 1)
         self.assertIn(RESCUE, self.posts[0][0])
+
+    def test_early_dispatch_counts_toward_limits_after_six(self):
+        for lane, workflow, count, minute in [('normal', NORMAL, 1, 15), ('rescue', RESCUE, 3, 17)]:
+            self.history[workflow] = [
+                row(workflow, id=n+1, created_at=f'2026-12-27T17:{minute+10*n}:00Z',
+                    updated_at=f'2026-12-27T17:{minute+10*n+1}:00Z') for n in range(count)]
+            self.assertEqual(self.request(lane, '06:30'), 'MORNING_RETRY_LIMIT')
+        self.assertFalse(self.posts)
 
     def test_dry_runs_and_prior_day_do_not_count_as_morning(self):
         for workflow in IDS:
@@ -206,7 +214,7 @@ class GuardTests(unittest.TestCase):
             with patch.dict(os.environ, {field: value}), self.assertRaisesRegex(RuntimeError, 'MORNING_DISABLED'):
                 self.request()
         with self.assertRaisesRegex(RuntimeError, 'TOKEN_MISSING'):
-            guard.request_morning(at('06:22'), '', guard.ORIGIN, 'rescue')
+            guard.request_morning(at('02:17'), '', guard.ORIGIN, 'rescue')
         self.site.assert_not_called()
         self.assertFalse(self.posts)
 
@@ -224,19 +232,19 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(self.posts)
 
     def test_clock_start_expiry_and_rollover(self):
-        for lane, when in [('normal', '06:19:59'), ('rescue', '06:21:59'), ('rescue', '07:35'),
+        for lane, when in [('normal', '02:14:59'), ('rescue', '02:16:59'), ('rescue', '07:35'),
                            ('normal', '07:35'), ('normal', '08:00'), ('rescue', '08:00')]:
             self.assertEqual(self.request(lane, when), 'OUTSIDE_MORNING_WINDOW')
         self.site.assert_not_called()
         for lane in ('normal', 'rescue'):
-            for late in (at('07:35'), at('06:22') + timedelta(days=1)):
+            for late in (at('07:35'), at('02:17') + timedelta(days=1)):
                 ticks = iter([at('07:34:59'), late])
                 self.assertEqual(self.request(lane, '07:34:59', clock=lambda: next(ticks)),
                                  'OUTSIDE_MORNING_WINDOW')
         self.assertTrue(guard.window(at('07:59:59'), DAY, 'rescue', begin=False))
         self.assertFalse(guard.window(at('08:00'), DAY, 'rescue', begin=False))
         with self.assertRaisesRegex(RuntimeError, 'MORNING_CLOCK'):
-            guard.window(at('06:22').astimezone(timezone.utc), DAY, 'rescue')
+            guard.window(at('02:17').astimezone(timezone.utc), DAY, 'rescue')
         self.assertFalse(self.posts)
 
     def test_worker_rechecks_after_status(self):
@@ -256,12 +264,12 @@ class GuardTests(unittest.TestCase):
                 marker = path.return_value
                 marker.is_symlink.return_value = False
                 marker.read_bytes.return_value = (DAY + '\n').encode()
-                guard.marker(lane, subject, at('06:22'))
+                guard.marker(lane, subject, at('02:17'))
                 path.assert_called_with('ops/morning-' + tag + '.txt')
                 for attempt, message, when, linked, body in [
-                        ('2', subject, '06:22', False, DAY), ('1', 'other', '06:22', False, DAY),
-                        ('1', subject, '06:19', False, DAY), ('1', subject, '06:22', True, DAY),
-                        ('1', subject, '06:22', False, '2026-12-27')]:
+                        ('2', subject, '02:17', False, DAY), ('1', 'other', '02:17', False, DAY),
+                        ('1', subject, '02:14', False, DAY), ('1', subject, '02:17', True, DAY),
+                        ('1', subject, '02:17', False, '2026-12-27')]:
                     marker.is_symlink.return_value = linked
                     marker.read_bytes.return_value = (body + '\n').encode()
                     with patch.dict(os.environ, GITHUB_RUN_ATTEMPT=attempt), self.assertRaisesRegex(

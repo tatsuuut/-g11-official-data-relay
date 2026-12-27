@@ -6,7 +6,8 @@ import sys
 
 JST = timezone(timedelta(hours=9))
 EFFECTIVE_DATE = date(2026, 12, 4)
-MORNING_START = time(6, 20)
+MORNING_START = time(2, 15)
+RESCUE_START = time(2, 17)
 
 
 def before_morning_start(now):

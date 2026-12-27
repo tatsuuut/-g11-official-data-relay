@@ -11,7 +11,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from pathlib import Path
-from morning_start_v1 import EFFECTIVE_DATE, MORNING_START, before_morning_start
+from morning_start_v1 import EFFECTIVE_DATE, RESCUE_START, before_morning_start
 
 JST = timezone(timedelta(hours=9))
 MAX_AGE = timedelta(minutes=6)
@@ -106,7 +106,7 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
         if job.get("conclusion") in {"failure", "cancelled"} and not job.get("steps"):
             annotations.extend(_get(f"{base}/check-runs/{job['id']}/annotations", token))
     decision = runner_retry_decision(run, jobs, annotations, now, repository)
-    # The 06:22 check can correctly stand down while normal is still busy.
+    # The 02:17 check can correctly stand down while normal is still busy.
     # A later terminal failure must re-check the day even if cron never arrives.
     # Never turn a rescue failure, dry run or cancelled run into a retry loop.
     if (decision == "NOT_RUNNER_ALLOCATION_FAILURE" and repository == REPOSITORY
@@ -142,7 +142,7 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
 def before_morning_watchdog(now: datetime) -> bool:
     local = now.astimezone(JST)
     return local.date() >= EFFECTIVE_DATE and local < (
-        datetime.combine(local.date(), MORNING_START, JST) + timedelta(minutes=2)
+        datetime.combine(local.date(), RESCUE_START, JST)
     )
 
 
