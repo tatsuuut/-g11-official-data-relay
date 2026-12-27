@@ -8,6 +8,9 @@ on:
     branches: [main]
   schedule:
     - cron: "13 14,16 * * *"
+    # Previous operating night only. Wait out the 06:00 JST recovery cutoff
+    # and the Dec 28 DAY trial. One original plus one retry, once per slot.
+    - cron: "23 3,8 * * *"
     # 07:43 JST on Dec 28. Cron has no year field, so backup.py enforces 2026.
     - cron: "43 22 27 12 *"
 permissions:
@@ -212,6 +215,10 @@ jobs:
           HOT = 'G11_HOT_DELTA_SITE_READBACK='
           GATE = 'G11_NIGHT_PUBLICATION_GATE='
           RECEIPT = 'G11_DAILY_SITE_DELIVERY_RECEIPT_V1'
+          DELAYED = 'G11_DELAYED_RESCUE_NIGHT_DELIVERY_V1'
+          SETTLED = 'SAME_DAY_RESCUE_NIGHT_RESULTS_COMPLETE'
+          RUNTIME = 'Run the private fail-closed relay'
+          RESCUE_GATE = GATE+'PASS_RESCUE_NONRESEARCH'
           SAVED = 'Cache saved with key: '
           INVALID = (KeyError, IndexError, ValueError, OverflowError, TypeError,
                      AttributeError, RecursionError)
@@ -262,6 +269,27 @@ jobs:
               return phase, expected
 
 
+          def _rescue_receipt(row, result, day):
+              # The delayed adapter does not emit the official completion ledger.
+              # Bind its protected results and stored-source readback to this run.
+              need(set(row)=={'schema','status','operational_date_jst','results','pending',
+                  'audit_sha256','checkpoint_sha256','site_get_readback','site_payload_sha256',
+                  'protected_unchanged'})
+              need(row['schema']==DELAYED and row['operational_date_jst']==day
+                   and row['status']==row['site_get_readback']=='PASS'
+                   and row['protected_unchanged'] is True)
+              need(all(pin(row[k]) for k in ('audit_sha256','checkpoint_sha256','site_payload_sha256')))
+              need(result['STATUS']==SETTLED and result['OPERATIONAL_DATE_JST']==day
+                   and result['PHASE']=='NIGHT' and result['PROTECTED_UNCHANGED'] is True
+                   and result['CANONICAL_MORNING_PROMOTED'] is False
+                   and result['NIGHT_RESEARCH_CONNECTED'] is False)
+              counts = (row['results'],result['RESULTS'],result['RACES'])
+              need(all(number(n) for n in counts) and len(set(counts))==1)
+              need(all(type(n) is int and n==0 for n in (
+                  row['pending'],result['PENDING'],result['PREDICTION_RECALCULATION'])))
+              return _digest(row)
+
+
           def _events(log, extra=()):
               # Match timestamped output, not the runner's indented echo commands.
               result = []
@@ -272,14 +300,15 @@ jobs:
                   if msg.startswith((GATE,HOT,SAVED,'G11_RESCUE_NIGHT_READBACK=',
                                      'G11_READBACK_','G11_NIGHT_READINESS=',*extra)):
                       result.append((stamp(ts),msg))
-                  elif msg.startswith('{') and ('"recovery_route"' in msg or RECEIPT in msg):
+                  elif msg.startswith('{') and ('"recovery_route"' in msg or RECEIPT in msg
+                          or DELAYED in msg or SETTLED in msg or 'G11_SAME_DAY_RESCUE_NIGHT_DELIVERY_V1' in msg):
                       data = json.loads(msg)
                       need(msg == json.dumps(data, sort_keys=True, allow_nan=False))
                       result.append((stamp(ts),data))
               return result
 
 
-          def _actual(run, job, log, d, commit, final, events):
+          def _actual(run, job, log, d, commit, final, events, delayed=False):
               # The deployed delivery adapter sets hot-delta-accepted. The following
               # readback step compares both hashes internally, prints PASS and exits
               # before the legacy four SHA lines. Require the same-job daily receipt
@@ -297,6 +326,8 @@ jobs:
               start, end = stamp(job['started_at']), stamp(job['completed_at'])
               need(stamp(run['created_at'])<=start<=end)
               required = (ROUTE, *night.JOB_STEPS[:4], final['name'], night.JOB_STEPS[5])
+              if delayed:
+                  required = (ROUTE, RUNTIME, *required[1:])
               windows = []
               last = start
               for name in required:
@@ -306,8 +337,8 @@ jobs:
                   windows.append((a,b+dt.timedelta(seconds=1)))
                   last = b
 
-              def one(index, predicate):
-                  lo, hi = windows[index]
+              def one(name, predicate):
+                  lo, hi = windows[required.index(name)]
                   (ts, msg), = [(t,m) for t,m in events if predicate(m)]
                   need(lo<=ts<hi)
                   return msg
@@ -315,9 +346,13 @@ jobs:
               def starts(prefix):
                   return lambda msg: isinstance(msg,str) and msg.startswith(prefix)
 
-              route = one(0, lambda x: isinstance(x,dict) and 'recovery_route' in x)
-              receipt = one(3, lambda x: isinstance(x,dict) and x.get('schema')==RECEIPT)
-              phase, receipt_sha = _receipt(receipt,day)
+              route = one(ROUTE, lambda x: isinstance(x,dict) and 'recovery_route' in x)
+              receipt = one(night.JOB_STEPS[2], lambda x: isinstance(x,dict) and 'schema' in x)
+              if delayed:
+                  settled = one(RUNTIME,lambda x:isinstance(x,dict) and x.get('STATUS')==SETTLED)
+                  phase, receipt_sha = 'NIGHT', _rescue_receipt(receipt,settled,day)
+              else:
+                  phase, receipt_sha = _receipt(receipt,day)
               need(route==dict(operational_date=day,phase=phase.lower(),recovery_route='UNCHANGED'))
               need(d<=start.astimezone(night.JST).date()<=d+dt.timedelta(days=int(phase=='NIGHT')))
               if run['event']=='schedule':
@@ -332,23 +367,29 @@ jobs:
               need(not any(starts(('G11_RESCUE_NIGHT_READBACK=','G11_READBACK_',
                                    'G11_NIGHT_READINESS='))(v) for _,v in events))
               if phase=='NIGHT':
-                  need(final['name']==SAVE and one(1,starts(GATE))==GATE+'PASS')
+                  need(final['name']==SAVE and one(night.JOB_STEPS[0],starts(GATE))==
+                       (RESCUE_GATE if delayed else GATE+'PASS'))
               else:
                   need(not any(starts(GATE)(v) for _,v in events))
                   if final['name']==DEFERRED:
                       need(phase=='PREDEADLINE')
               key=f'g11-state-v4-published-{day}-{run["id"]}'
-              one(5, lambda v: v==SAVED+key)
-              need(one(6,starts(HOT))==HOT+'PASS')
+              if delayed:
+                  published = SAVED+'g11-state-v4-published-'
+                  need([v for _,v in events if starts(published)(v)]==
+                       [SAVED+key+'-1-checkpoint',SAVED+key])
+                  one(night.JOB_STEPS[1],lambda v:v==SAVED+key+'-1-checkpoint')
+              one(final['name'], lambda v: v==SAVED+key)
+              need(one(night.JOB_STEPS[5],starts(HOT))==HOT+'PASS')
               info=dict(run=run['id'],job=job['id'],day=day,commit=commit,
-                        tier='NIGHT' if phase=='NIGHT' else 'DAY')
+                        tier='RESCUE' if delayed else ('NIGHT' if phase=='NIGHT' else 'DAY'))
               info['evidence']=_digest(dict(**info, phase=phase, receipt_sha256=receipt_sha,
                   log_sha256=hashlib.sha256(log.encode()).hexdigest(),key=key,steps=required,
                   repository=night.REPO,workflow_id=run['workflow_id']))
               return info
 
 
-          def select(run,job,log,day,commit):
+          def select(run,job,log,day,commit,*,allow_rescue=False):
               """Classify only verified, final generations. Reject incomplete or mixed paths."""
               try:
                   d = dt.date.fromisoformat(day)
@@ -356,6 +397,12 @@ jobs:
                   need(isinstance(log,str) and 0<len(log)<=64*1024*1024)
                   final = final_step(job)
                   events = _events(log)
+                  delayed = any(v==RESCUE_GATE or (isinstance(v,dict) and
+                               (v.get('STATUS')==SETTLED or v.get('schema') in
+                                (DELAYED,'G11_SAME_DAY_RESCUE_NIGHT_DELIVERY_V1'))) for _,v in events)
+                  if delayed:
+                      need(allow_rescue is True)
+                      return _actual(run,job,log,d,commit,final,events,delayed=True)
                   if any(isinstance(msg,str) and msg.startswith(HOT) for _,msg in events):
                       return _actual(run,job,log,d,commit,final,events)
                   need(final['name']==SAVE)
@@ -365,7 +412,7 @@ jobs:
                   raise ValueError('BACKUP_HOLD') from None
           G11PY
           cd "$RUNNER_TEMP"
-          echo '1c6251d885964f94aa9f0642597cb7ebb6d511491c2279b439a6b0acbd958570  selection.py' | sha256sum -c --status
+          echo '11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py' | sha256sum -c --status
       - name: Prepare sender.py
         shell: bash
         run: |
@@ -532,10 +579,10 @@ jobs:
               return pos
 
 
-          def _transfer(path, info):
+          def _transfer(path, info, before_begin=None):
               _require(type(info) is dict and
                        set(info) == {'tier', 'day', 'run', 'job', 'commit', 'cache', 'evidence'} and
-                       info['tier'] in ('NIGHT', 'DAY', 'TEST'), 'SOURCE')
+                       info['tier'] in ('NIGHT', 'DAY', 'TEST', 'RESCUE'), 'SOURCE')
               test = info['tier'] == 'TEST'
               day = dt.date.fromisoformat(info['day'])
               _require(day.isoformat() == info['day'] and day >= dt.date(2026, 12, 26),
@@ -573,6 +620,10 @@ jobs:
                       del block
                   m = dict(info, size=size, sha=whole.hexdigest())
                   stable()
+                  if info['tier']=='RESCUE':
+                      _require(callable(before_begin),'RESCUE_PROOF')
+                      before_begin()
+                      stable()
                   response = rpc(dict(op='begin', m=m))
                   _require(response.get('sha', m['sha']) == m['sha'], 'BEGIN_SHA')
                   pos = _offset(response, size)
@@ -608,10 +659,10 @@ jobs:
                   return m
 
 
-          def transfer(path: Path, info: dict):
+          def transfer(path: Path, info: dict, *, before_begin=None):
               """Return the measured manifest only after the receiver confirms the whole file."""
               try:
-                  return _transfer(Path(path), info)
+                  return _transfer(Path(path), info, before_begin)
               except _Hold:
                   raise
               except Exception:
@@ -619,7 +670,7 @@ jobs:
               raise _Hold('TRANSFER_HOLD')
           G11PY
           cd "$RUNNER_TEMP"
-          echo '121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py' | sha256sum -c --status
+          echo '6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py' | sha256sum -c --status
       - name: Prepare inventory.py
         shell: bash
         run: |
@@ -844,6 +895,11 @@ jobs:
               '.github/actions/g11-publication-checkpoint/action.yml': 'd1a99f4bed9fab235103f8e08f970df3328a90c1',
               'scripts/encrypt_runtime_state_v1.py': '29f2c040267a0652e2574bad5b9922f6a52a7664',
           }
+          DELAYED_PINS = {
+              'scripts/daily_predeadline_authority_recovery_v1.py': '09a7fe19d86758b3720bd1c36b3dfa9cac293c76',
+              'scripts/daily_runtime_bootstrap_v1.py': 'e423d1d4aca36b0ac4c7195c986c791264ca35b9',
+              'scripts/hot_delta_transport_v1.py': '413b0729ef2e8593a477f345648d532dfbf17a72',
+          }
 
 
           def _gh(path):
@@ -871,7 +927,7 @@ jobs:
               _require(found==pins,'REVIEW_RELAY_CHANGES')
 
 
-          def _runs(trigger, day, now, query, workflow=WORKFLOW):
+          def _runs(trigger, day, now, query, workflow=WORKFLOW, *, all_states=False):
               if trigger:
                   run=json.loads(query(ACTIONS+'runs/'+str(trigger)))
                   _require(run['id']==trigger,'RUN_ID')
@@ -880,7 +936,8 @@ jobs:
                   return t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
               lo=dt.datetime.combine(day,dt.time.min,JST)
               interval=utc(lo)+'..'+utc(now)
-              path=ACTIONS+'workflows/%d/runs?branch=main&status=success&created=%s&per_page=100&page='%(workflow,interval)
+              status='' if all_states else '&status=success'
+              path=ACTIONS+'workflows/%d/runs?branch=main%s&created=%s&per_page=100&page='%(workflow,status,interval)
               rows={}
               total=None
               for page in range(1,11):
@@ -918,7 +975,7 @@ jobs:
                   # In the pinned workflow scheduled NIGHT only occurs on the overnight
                   # boundary. Do not spend a job query on every completed daytime cron.
                   updated=stamp(run['updated_at']).astimezone(JST) if run.get('updated_at') else None
-                  if wanted=='NIGHT' and updated and created.date()==updated.date():
+                  if wanted in ('NIGHT','RESCUE') and updated and created.date()==updated.date():
                       if 2<=created.hour and updated.hour<22:
                           return False
                   return True
@@ -935,6 +992,8 @@ jobs:
 
 
           def slot_date(now, wanted, title=''):
+              if wanted=='RESCUE':
+                  return now.astimezone(JST).date()-dt.timedelta(days=1)
               prior=wanted=='NIGHT' and now.hour<22 and not early_night(now,title)
               return now.date()-dt.timedelta(days=int(prior))
 
@@ -943,10 +1002,11 @@ jobs:
               """Return (info, exact key, save start, save end), or None when not due.
 
               A positive trigger restricts the search to that event only. A scheduled
-              search prefers normal DAY, then the trial rescue, or an unambiguous NIGHT. Transport,
-              integrity, review and ambiguity errors propagate, never converted to gaps.
+              DAY search prefers normal DAY to the trial rescue. A RESCUE sweep checks
+              the previous JST day and always prefers a verified formal NIGHT. An exact
+              RESCUE resume can only return that rescue. Errors are never converted to gaps.
               """
-              if not (type(trigger) is int and 0<=trigger<2**63 and wanted in ('DAY','NIGHT')
+              if not (type(trigger) is int and 0<=trigger<2**63 and wanted in ('DAY','NIGHT','RESCUE')
                       and isinstance(now,dt.datetime) and now.utcoffset() is not None):
                   raise ValueError('CHOOSER_INPUT')
               now=now.astimezone(JST)
@@ -954,6 +1014,7 @@ jobs:
               if day<FIRST:
                   return None
               selected=None
+              fallback=None
               reviewed=set()
               for run in _sources(trigger,day,now,query,wanted):
                   independent = run['workflow_id']==rescue.WORKFLOW
@@ -998,20 +1059,36 @@ jobs:
                   log=query(ACTIONS+'jobs/%d/logs'%job['id'])
                   _require(isinstance(log,str) and bool(log.strip()),'EMPTY_JOB_LOG')
                   try:
-                      info=rescue.proof(run,job,log) if independent else select(run,job,log,day.isoformat(),commit)
+                      info=rescue.proof(run,job,log) if independent else select(
+                          run,job,log,day.isoformat(),commit,allow_rescue=wanted=='RESCUE')
                   except ValueError:
                       continue
-                  if info['tier']!=wanted:
+                  key='g11-state-v4-published-%s-%d'%(day,rid)
+                  item=(info,key,saved['started_at'],saved['completed_at'])
+                  if wanted=='RESCUE':
+                      _require(stamp(job['completed_at'])<=now,'FUTURE_GENERATION')
+                      if info['tier']=='RESCUE':
+                          # Multiple successful publications can replay the very same
+                          # delayed settlement. Bind at most one, the newest final save.
+                          order=(stamp(saved['completed_at']),rid)
+                          if fallback is None or order>fallback[0]:
+                              fallback=(order,item)
+                          continue
+                      if trigger or info['tier']!='NIGHT':
+                          continue
+                  elif info['tier']!=wanted:
                       continue
                   _require(selected is None,'AMBIGUOUS_NIGHT')
-                  key='g11-state-v4-published-%s-%d'%(day,rid)
-                  selected=(info,key,saved['started_at'],saved['completed_at'])
+                  selected=item
                   if wanted=='DAY':
                       break
+              if selected is None and fallback is not None:
+                  selected=fallback[1]
+                  _reviewed(selected[0]['commit'],query,{**BLOBS,**DELAYED_PINS})
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '20d19a4fcc05594e06cdab4872da3002c7763ad655368b3cfd66dcc44c6e1728  chooser.py' | sha256sum -c --status
+          echo 'dd322cf1835150e571aff63139c0deb43a57980468688f837a8b812326b86073  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1032,15 +1109,47 @@ jobs:
           from inventory import inventory, need, PAYLOAD, REPO
           from night import JST, stamp
           from sender import transfer, rpc, _Hold
-          from chooser import choose, slot_date
+          from chooser import choose, slot_date, _gh, _runs, WORKFLOW
 
           from rescue import TRIAL, trial_open, trial_source, TITLE as RESCUE_TITLE
 
           E=os.environ
+          SWEEP='23 3,8 * * *'
+
+          def rescue_window(now):
+              return 12<=now.astimezone(JST).hour<21
+
+          def no_live_night(day, query=_gh):
+              # Only the previous operating day is eligible. A delayed explicit NIGHT
+              # or an unresolved overnight clock event must settle before a new rescue.
+              for row in _runs(0,dt.date.fromisoformat(day),dt.datetime.now(JST),query,all_states=True):
+                  need(row['workflow_id']==WORKFLOW and row['head_branch']=='main','active_identity')
+                  if row['status']=='completed':continue
+                  title=row['display_title']
+                  if title in ('LIVE-night-','LIVE-night-'+day):return False
+                  if row['event']=='schedule':
+                      created=stamp(row['created_at']).astimezone(JST)
+                      if created.date().isoformat()<=day or created.hour<2:return False
+              return True
+
+          def guard_rescue(info):
+              now=dt.datetime.now(JST)
+              need(rescue_window(now) and info['day']==slot_date(now,'RESCUE').isoformat(),'rescue_window')
+              state=rpc(dict(op='status',m=dict(day=info['day'],tier='RESCUE')))
+              if state['state'] in ('verify','upload','done'):
+                  need(state.get('tier')=='RESCUE' and state['run']==info['run'],'resume_source')
+                  return
+              need(state['state']=='empty' and no_live_night(info['day']),'rescue_race')
+              best=choose(0,'RESCUE',dt.datetime.now(JST))
+              need(best and best[0]=={k:v for k,v in info.items() if k!='cache'},'rescue_changed')
+              need(rescue_window(dt.datetime.now(JST)),'rescue_end')
 
           def due_slot(now,trigger,title,cron):
               # Keep late cron deliveries out of other slots, including future years.
               trial=trial_open(now)
+              if cron==SWEEP:
+                  if trigger or not rescue_window(now):return None
+                  return 'RESCUE',slot_date(now,'RESCUE').isoformat()
               if trigger and title==RESCUE_TITLE and not trial:return None
               if cron=='43 22 27 12 *' and not trial:return None
               if cron=='13 14,16 * * *' and 6<=now.hour<22:return None
@@ -1055,6 +1164,10 @@ jobs:
 
           def validate_window(now,info,start,end):
               if info['tier']=='NIGHT':return
+              if info['tier']=='RESCUE':
+                  need(rescue_window(now) and info['day']==slot_date(now,'RESCUE').isoformat()
+                       and stamp(start)<=stamp(end)<=now,'rescue_time')
+                  return
               need(info['tier']=='DAY' and info['day']==TRIAL and trial_open(now)
                    and trial_source(stamp(start)) and trial_source(stamp(end)), 'trial_closed')
 
@@ -1065,7 +1178,8 @@ jobs:
                       f.write(f'{k}={v}\n')
 
           def submit(f,info):
-              m=transfer(f,info)
+              m=(transfer(f,info,before_begin=lambda:guard_rescue(info))
+                 if info['tier']=='RESCUE' else transfer(f,info))
               need(m['tier']==info['tier'] and m['day']==info['day'],'origin')
               print('G11_DRIVE_FULL_VERIFIED',info['tier'],info['day'],'source_run',info['run'],
                     'checked_bytes',m['size'],'sha256',m['sha'])
@@ -1096,9 +1210,17 @@ jobs:
                   if day<'2026-12-26':
                       print('G11_BEFORE_START');return
                   existing=rpc(dict(op='status',m=dict(day=day,tier=tier)))
+                  stored=existing.get('tier',tier)
+                  need(stored==tier or {stored,tier}=={'NIGHT','RESCUE'},'tier')
+                  if stored=='RESCUE' and existing['state']!='empty':
+                      late=choose(trigger,tier,now,title=title)
+                      if late and late[0]['tier']=='NIGHT':
+                          print('G11_DRIVE_HOLD LATE_NIGHT_CONFLICT',day)
+                          raise ValueError('LATE_NIGHT_CONFLICT')
                   if existing['state']=='done':
-                      print('G11_SLOT_ALREADY_VERIFIED',tier,day);return
+                      print('G11_SLOT_ALREADY_VERIFIED',stored,day);return
                   if existing['state'] in ('upload','verify'):
+                      tier=stored
                       trigger=existing['run']
                       need(type(trigger) is int and trigger>0,'pending')
                   else:need(existing['state']=='empty','pending')
@@ -1107,6 +1229,11 @@ jobs:
                       need(existing['state']=='empty','resume')
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
                   info,key,start,end=proof
+                  if tier=='RESCUE' and existing['state']=='empty':
+                      need(not trigger and info['tier'] in ('NIGHT','RESCUE'),'sweep')
+                      tier=info['tier']
+                      if tier=='RESCUE' and not no_live_night(day):
+                          print('G11_NIGHT_IN_PROGRESS',day);return
                   need(info['tier']==tier and info['day']==day,'day')
                   validate_window(now,info,start,end)
                   row=inventory(proof)
@@ -1137,7 +1264,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'd73fb5209d1495e85b806b60d412a830856b1653b92da44dd0f2644c4810d28b  backup.py' | sha256sum -c --status
+          echo '4e530976dd40c82618cc82738fa55243a94c07cb1a6a20e406707324786fdcab  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1182,12 +1309,12 @@ jobs:
           set -euo pipefail
           (cd "$RUNNER_TEMP" && sha256sum --check --status <<'G11SUM'
           aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
-          1c6251d885964f94aa9f0642597cb7ebb6d511491c2279b439a6b0acbd958570  selection.py
-          121a17616b59bce1831b2169b35834aef9982adeabe61cbdeea9bb772c2cd8d6  sender.py
+          11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py
+          6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
           20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          20d19a4fcc05594e06cdab4872da3002c7763ad655368b3cfd66dcc44c6e1728  chooser.py
-          d73fb5209d1495e85b806b60d412a830856b1653b92da44dd0f2644c4810d28b  backup.py
+          dd322cf1835150e571aff63139c0deb43a57980468688f837a8b812326b86073  chooser.py
+          4e530976dd40c82618cc82738fa55243a94c07cb1a6a20e406707324786fdcab  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
