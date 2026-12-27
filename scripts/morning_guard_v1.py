@@ -109,7 +109,7 @@ def status(origin, day):
     return 'ABSENT'
 
 
-def runs(client, day):
+def runs(client, day, target):
     since = datetime.fromisoformat(day + 'T06:20:00+09:00').astimezone(timezone.utc)
     stamp = since.strftime('%Y-%m-%dT%H:%M:%SZ')
     result = []
@@ -118,7 +118,8 @@ def runs(client, day):
         # Never treat an incomplete listing or unknown workflow state as idle.
         meta = client.request('GET', base)
         require(meta.get('path') == '.github/workflows/' + workflow, 'MORNING_WORKFLOW_ID')
-        if meta.get('state') != 'active':
+        if meta.get('state') != 'active' and (workflow == target or
+                (workflow == NORMAL and meta.get('state') == 'disabled_manually')):
             return None
         data = client.request('GET', base + '/runs?branch=main&per_page=100')
         rows = data.get('workflow_runs')
@@ -139,7 +140,7 @@ def runs(client, day):
 
 def request_morning(now, token, origin, lane, *, clock=now_jst):
     day = now.date().isoformat()
-    if not window(now, day, lane):
+    if not window(now, day, lane) or (now.hour, now.minute) >= (7, 35):
         return 'OUTSIDE_MORNING_WINDOW'
     require(os.environ.get('GITHUB_REPOSITORY') == REPOSITORY and
             os.environ.get('GITHUB_REF') == 'refs/heads/main' and
@@ -150,16 +151,18 @@ def request_morning(now, token, origin, lane, *, clock=now_jst):
         state = status(origin, day)
         if state != 'ABSENT':
             return state
-        history = runs(client, day)
+        history = runs(client, day, target)
         if history is None:
             return 'ACTIVE_RUNTIME_OR_PAUSED'
+        if any(k == target and r['conclusion'] == 'success' for k,r in history):
+            raise RuntimeError('MORNING_SUCCESS_WITHOUT_READBACK')
         if sum(workflow == target for workflow, _ in history) >= (1 if lane == 'normal' else 3):
             return 'MORNING_RETRY_LIMIT'
         current = clock()
-        if not window(current, day, lane):
+        if not window(current, day, lane) or (current.hour, current.minute) >= (7, 35):
             return 'OUTSIDE_MORNING_WINDOW'
         for workflow, row in history:
-            if workflow == target and (row['conclusion'] == 'success' or current -
+            if workflow == target and (current -
                     datetime.fromisoformat(row['updated_at'].replace('Z','+00:00')) < timedelta(minutes=5)):
                 return 'MORNING_REQUEST_HELD'
     # Inspect, wake and allocation retries share a single concurrency group.
@@ -189,6 +192,57 @@ def worker(day, lane, *, begin=True):
     require(window(now_jst(), day, lane, begin=begin), 'MORNING_WORKER_WINDOW')
     require(result != 'EXCLUDED_DAY', 'MORNING_EXCLUDED')
     return result
+
+
+def resume_or_admit(argv):
+    """Called inside the serialized worker. A sealed day can only be reprojected."""
+    import tempfile
+    from daily_runtime_bootstrap_v1 import retained_module
+    def arg(key):
+        return argv[argv.index('--' + key) + 1]
+    day = arg('operational-date')
+    state, output = Path(arg('state-root')), Path(arg('feed-output'))
+    lane = 'rescue' if os.environ.get('G11_RESCUE_WORKER') == 'true' else 'normal'
+    require(not output.exists(), 'MORNING_UNEXPECTED_EXISTING_OUTPUT')
+    result = worker(day, lane)
+    meta_file = state / 'relay-state.json'
+    meta = json.loads(meta_file.read_bytes()) if meta_file.exists() else {}
+    require(meta.get('OPERATIONAL_DATE_JST', day) == day, 'MORNING_STATE_WRONG_DAY')
+    implementation = retained_module(state, day)
+    authority = implementation.load(state, day)
+    require(authority['runtime_source_sha'] == os.environ.get('G11_PRIVATE_SOURCE_SHA'),
+            'MORNING_SOURCE_MISMATCH')
+    sealed = bool(implementation.bindings(state, day, 'MORNING'))
+    complete = meta.get('MORNING_COMPLETE') is True
+    store = state / 'store' / 'snapshots'
+    if not sealed and not complete:
+        require(result == 'ABSENT' and not (state / 'rescue/boundary.json').exists()
+                and not implementation.bindings(state, day, 'PREDEADLINE')
+                and not any(implementation.lock_inventory(state/'store', day, k)
+                            for k in ('MORNING', 'PREDEADLINE'))
+                and not any((store/'night').glob('*.json')),
+                'MORNING_PARTIAL_OR_CONFLICTING_LOCK')
+        require(window(now_jst(), day, lane), 'MORNING_WINDOW_BEFORE_GENERATION')
+        print('G11_MORNING_ADMITTED=' + lane, file=sys.stderr)
+        return False
+    require(sealed and complete, 'MORNING_PARTIAL_OR_CONFLICTING_LOCK')
+    for phase in ('MORNING', 'PREDEADLINE'):
+        implementation.verify_locks(state, day, phase, exact=True)
+    if result == 'MORNING_ALREADY_PUBLISHED':
+        prior = read_site(ORIGIN, 'feed', day)
+        verified(prior, day)
+        require(prior['daily_runtime']['authority_sha256'] == authority['authority_sha256'],
+                'MORNING_PUBLISHED_AUTHORITY_CONFLICT')
+        code = 'MORNING_ALREADY_PUBLISHED'
+    else:
+        from saved_morning_transport_v1 import project
+        with tempfile.TemporaryDirectory() as work:
+            project(state, day, Path(work)/'source', output, int(arg('public-run-id')))
+        code = 'MORNING_SAVED_TRANSPORT_ONLY'
+    print(json.dumps({'STATUS':code,'OPERATIONAL_DATE_JST':day,'PHASE':'MORNING',
+                      'STATE_CHANGED':False,'FEED_EMITTED':output.is_file(),
+                      'PREDICTION_RECALCULATION':0}))
+    return True
 
 
 if __name__ == '__main__':

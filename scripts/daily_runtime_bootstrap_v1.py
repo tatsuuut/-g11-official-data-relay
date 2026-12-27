@@ -198,6 +198,14 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.action == "route":
+        # Explicitly excluded incidents may not re-enter via a delayed cron.
+        if os.environ.get("GITHUB_ACTIONS") == "true" and args.phase in {"morning","predeadline","auto","same-day-rescue"}:
+            local = datetime.now(timezone(timedelta(hours=9)))
+            if local.hour >= 8 and args.operational_date == local.date().isoformat() and not (args.state_root / "daily-runtime" / args.operational_date / "authority.json").is_file():
+                from morning_guard_v1 import read_site, ORIGIN
+                day_status = read_site(ORIGIN, 'day-validity', args.operational_date)
+                if day_status.get('normal_operation_eligible') is False or day_status.get('status') == 'NO_CANONICAL_MORNING':
+                    raise RuntimeError("EXCLUDED_DAY")
         value = recovery_route(args.state_root, args.operational_date, args.phase)
     elif args.action == "prepare":
         value = prepare(args.state_root, args.operational_date, args.phase, args.source_root)

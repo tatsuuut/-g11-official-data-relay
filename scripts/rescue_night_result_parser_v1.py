@@ -147,6 +147,13 @@ def run_relay():
         sys.argv = [target, *original_argv[2:]]
         print('G11_OFFICIAL_L_ROW_ADAPTER_V1:ACTIVE', file=sys.stderr)
         print('G11_MORNING_RACE_ISOLATION_V1:ACTIVE', file=sys.stderr)
+        # Both entry points take the same Actions concurrency lock.
+        # Re-read the day on the actual worker, after cache restoration.
+        import os
+        if original_argv[1] == '--relay' and os.environ.get('GITHUB_ACTIONS') == 'true' and '--phase' in original_argv and original_argv[original_argv.index('--phase')+1] == 'morning':
+            from morning_guard_v1 import resume_or_admit
+            if resume_or_admit(original_argv[2:]):
+                return
         with official_input_compatibility():
             if original_argv[1] == '--delayed-recovery':
                 from repair_saved_morning_receipts_v1 import run_if_reviewed

@@ -8,7 +8,7 @@ on:
       - scripts/predeadline_watchdog_v1.py
       - .github/workflows/g11-predeadline-critical-watchdog.yml
   workflow_run:
-    workflows: ["runtime sync", "runtime completion dispatch"]
+    workflows: ["runtime sync", "runtime completion dispatch", "G11 morning rescue"]
     types: [completed]
   schedule:
     # Independent MORNING recovery at 06:22–07:32 JST.
@@ -36,6 +36,8 @@ jobs:
   inspect:
     if: >-
       github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
+      vars.G11_RELAY_ENABLED == 'true' &&
+      !(github.event_name == 'push' && contains(github.event.head_commit.message, '[daily-runtime-freeze]')) &&
       inputs.morning_handoff_day == '' &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure')
     concurrency:
@@ -46,6 +48,8 @@ jobs:
     timeout-minutes: 3
     env:
       TZ: Asia/Tokyo
+      G11_MORNING_ENABLED: ${{vars.G11_RELAY_ENABLED}}
+      G11_EXCLUDED_DATES: ${{vars.G11_EXCLUDED_DATES}}
       GH_TOKEN: ${{ github.token }}
       G11_APP_ORIGIN: ${{ secrets.APP_ENDPOINT }}
     steps:
@@ -67,7 +71,10 @@ jobs:
   arm-first-race:
     if: >-
       github.repository_id == '1367703708' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_run' && github.event.workflow_run.name == 'runtime sync' &&
+      vars.G11_RELAY_ENABLED == 'true' &&
+      ((github.event_name == 'workflow_run' && (github.event.workflow_run.name == 'runtime sync' || github.event.workflow_run.name == 'G11 morning rescue') &&
+        !startsWith(github.event.workflow_run.display_title, 'LIVE-dry-run-') &&
+        !(github.event.workflow_run.event == 'push' && contains(github.event.workflow_run.head_commit.message, '[daily-runtime-freeze]')) &&
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository) ||
@@ -81,6 +88,8 @@ jobs:
     timeout-minutes: 190
     env:
       TZ: Asia/Tokyo
+      G11_MORNING_ENABLED: ${{vars.G11_RELAY_ENABLED}}
+      G11_EXCLUDED_DATES: ${{vars.G11_EXCLUDED_DATES}}
       GH_TOKEN: ${{ github.token }}
       G11_APP_ORIGIN: ${{ secrets.APP_ENDPOINT }}
       G11_ARM_MORNING: 'true'

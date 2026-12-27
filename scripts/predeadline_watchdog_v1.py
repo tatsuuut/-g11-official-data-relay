@@ -21,6 +21,27 @@ MAX_RUNNER_ATTEMPTS = 3
 MORNING_ARM_LEG_SECONDS = 3 * 60 * 60
 MORNING_ARM_MARGIN = timedelta(minutes=20)
 REPOSITORY = "tatsuuut/-g11-official-data-relay"
+RUNTIME_PATH = ".github/workflows/g11-free-runner.yml"
+RESCUE_PATH = ".github/workflows/g11-morning-rescue.yml"
+
+
+def morning_source(run: dict, day: str) -> bool:
+    """Check the pair, phase and day before acting on a completion event."""
+    title = run.get("display_title")
+    event = run.get("event")
+    if str(title).startswith("LIVE-dry-run-"):
+        return False
+    if run.get("path") == RESCUE_PATH:
+        return (run.get("name") == "G11 morning rescue" and event == "workflow_dispatch"
+                and title == "LIVE-morning-rescue-" + day)
+    if run.get("path") != RUNTIME_PATH or run.get("name") != "runtime sync":
+        return False
+    if event == "workflow_dispatch":
+        return title in ("LIVE-morning-", "LIVE-morning-" + day, "LIVE-auto-", "LIVE-auto-" + day)
+    if event == "push":
+        message = (run.get("head_commit") or {}).get("message", "")
+        return "[morning-current]" in message and "[daily-runtime-freeze]" not in message
+    return event == "schedule"
 
 
 def runner_retry_decision(run: dict, jobs: list[dict], annotations: list[dict],
@@ -28,7 +49,7 @@ def runner_retry_decision(run: dict, jobs: list[dict], annotations: list[dict],
     """Retry allocation failures only; never cancel a running or slow process."""
     if (run.get("head_branch") != "main" or
             run.get("head_repository", {}).get("full_name") != repository or
-            run.get("path") not in {".github/workflows/g11-free-runner.yml",
+            run.get("path") not in {RUNTIME_PATH,
                                     ".github/workflows/g11-explicit-night-dispatcher.yml"}):
         return "UNTRUSTED_RUN"
     if run.get("status") != "completed" or run.get("conclusion") != "failure":
@@ -86,7 +107,18 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
             annotations.extend(_get(f"{base}/check-runs/{job['id']}/annotations", token))
     decision = runner_retry_decision(run, jobs, annotations, now, repository)
     if decision == "RETRY_ALLOCATION":
-        _post(f"{base}/actions/runs/{run_id}/rerun-failed-jobs", token)
+        if morning_source(run, now.date().isoformat()):
+            # Reconcile current publication and both lanes. Never replay a
+            # failed MORNING identity that may now have a healthy successor.
+            recover_morning(now, token, repository, os.environ["G11_APP_ORIGIN"].rstrip("/"))
+            decision = "MORNING_GUARD"
+        elif (run["path"] != RUNTIME_PATH or str(run.get("display_title", "")).startswith(
+                ("LIVE-night-", "LIVE-predeadline-"))
+                or (run.get("event") == "push" and "[night-current]" in
+                    (run.get("head_commit") or {}).get("message", ""))):
+            _post(f"{base}/actions/runs/{run_id}/rerun-failed-jobs", token)
+        else:
+            decision = "SKIP_NON_LIVE_OR_UNVERIFIED"
     print("G11_RUNNER_RECOVERY=" + decision + f" run={run_id} attempt={run.get('run_attempt')}")
     return True
 
@@ -96,28 +128,6 @@ def before_morning_watchdog(now: datetime) -> bool:
     return local.date() >= EFFECTIVE_DATE and local < (
         datetime.combine(local.date(), MORNING_START, JST) + timedelta(minutes=2)
     )
-
-
-def morning_watchdog_decision(feed: dict, runs: list[dict], now: datetime) -> str:
-    day = now.date().isoformat()
-    if (before_morning_watchdog(now) or not (2 <= now.hour < 8)
-            or (now.hour == 2 and now.minute < 15) or (now.hour == 7 and now.minute >= 35)):
-        return "OUTSIDE_MORNING_WINDOW"
-    if any(run.get("status") in ACTIVE for run in runs):
-        return "ACTIVE_RUNTIME"
-    if (feed.get("operational_date_jst") == day and feed.get("status") == "PASS"
-            and feed.get("stage") in {"MORNING", "PREDEADLINE"}
-            and isinstance(feed.get("daily_runtime"), dict)):
-        return "MORNING_ALREADY_PUBLISHED"
-    retry_start = now.replace(hour=2, minute=0, second=0, microsecond=0)
-    if now.date() >= EFFECTIVE_DATE:
-        retry_start = datetime.combine(now.date(), MORNING_START, JST)
-    since = retry_start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    attempts = [run for run in runs if run.get("event") == "workflow_dispatch"
-                and str(run.get("created_at", "")) >= since]
-    if len(attempts) >= 3:
-        return "MORNING_RETRY_LIMIT"
-    return "DISPATCH_MORNING"
 
 
 def morning_predeadline_handoff_decision(feed: dict, runs: list[dict], jobs_for_run,
@@ -152,26 +162,14 @@ def morning_predeadline_handoff_decision(feed: dict, runs: list[dict], jobs_for_
 
 
 def recover_morning(now: datetime, token: str, repository: str, origin: str) -> None:
-    if before_morning_watchdog(now):
-        print("G11_MORNING_WATCHDOG=OUTSIDE_MORNING_WINDOW")
-        return
-    day = now.date().isoformat()
-    base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
-    try:
+    from morning_guard_v1 import request_morning
+    decision = request_morning(now, token, origin, "rescue")
+    print("G11_MORNING_WATCHDOG=" + decision, flush=True)
+    if decision == "MORNING_ALREADY_PUBLISHED":
+        day = now.date().isoformat()
+        base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
         feed = _get(f"{origin}/api/g11-feed?date={day}")
-    except HTTPError as exc:
-        if exc.code != 404:
-            raise
-        feed = {}
-    runs = _get(base + "/runs?per_page=100", token)["workflow_runs"]
-    decision = morning_watchdog_decision(feed, runs, now)
-    if decision == "DISPATCH_MORNING":
         runs = _get(base + "/runs?per_page=100", token)["workflow_runs"]
-        decision = morning_watchdog_decision(feed, runs, now)
-        if decision == "DISPATCH_MORNING":
-            _post(base + "/dispatches", token,
-                  {"ref": "main", "inputs": {"phase": "morning", "operational_date": day}})
-    elif decision in {"MORNING_ALREADY_PUBLISHED", "OUTSIDE_MORNING_WINDOW"}:
         def jobs(run_id):
             return _get(f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100", token)["jobs"]
         handoff = morning_predeadline_handoff_decision(feed, runs, jobs, now)
@@ -186,7 +184,6 @@ def recover_morning(now: datetime, token: str, repository: str, origin: str) -> 
                       {"ref": "main", "inputs": {"phase": "predeadline", "operational_date": day}})
                 handoff = "DISPATCH_ACCEPTED reason=" + handoff
         print("G11_MORNING_PREDEADLINE_HANDOFF=" + handoff)
-    print("G11_MORNING_WATCHDOG=" + decision)
 
 
 def _get(url: str, token: str | None = None) -> dict:
@@ -266,27 +263,26 @@ def morning_arm_event(event: dict, now: datetime) -> bool:
         return False
     return (run.get("head_branch") == "main"
             and run.get("head_repository", {}).get("full_name") == REPOSITORY
-            and run.get("path") == ".github/workflows/g11-free-runner.yml"
-            and run.get("name") == "runtime sync" and run.get("status") == "completed"
+            and morning_source(run, now.date().isoformat()) and run.get("status") == "completed"
             and run.get("conclusion") == "success"
-            and run.get("event") in {"schedule", "workflow_dispatch", "push"}
             and created.tzinfo is not None and created.astimezone(JST).date() == now.date())
 
 
 def active_runtime_before_arm(token: str) -> bool:
     # Read status-specific metadata; an old active run must not fall off a
     # latest-runs page. An incomplete or ambiguous empty response cannot arm.
-    base = f"https://api.github.com/repos/{REPOSITORY}/actions/workflows/g11-free-runner.yml"
-    for status in sorted(ACTIVE):
-        data = _get(base + f"/runs?branch=main&status={status}&per_page=100", token)
-        rows, total = data.get("workflow_runs"), data.get("total_count")
-        if (not isinstance(rows, list) or type(total) is not int or total < 0
-                or len(rows) != min(total, 100)):
-            raise ValueError("MORNING_ARM_RUN_LIST_INCOMPLETE")
-        if any(row.get("head_branch") != "main" or row.get("status") != status for row in rows):
-            raise ValueError("MORNING_ARM_RUN_LIST_BINDING")
-        if total:
-            return True
+    for workflow in (RUNTIME_PATH, RESCUE_PATH):
+        base = f"https://api.github.com/repos/{REPOSITORY}/actions/workflows/{Path(workflow).name}"
+        for status in sorted(ACTIVE):
+            data = _get(base + f"/runs?branch=main&status={status}&per_page=100", token)
+            rows, total = data.get("workflow_runs"), data.get("total_count")
+            if (not isinstance(rows, list) or type(total) is not int or total < 0
+                    or len(rows) != min(total, 100)):
+                raise ValueError("MORNING_ARM_RUN_LIST_INCOMPLETE")
+            if any(row.get("head_branch") != "main" or row.get("status") != status for row in rows):
+                raise ValueError("MORNING_ARM_RUN_LIST_BINDING")
+            if total:
+                return True
     return False
 
 
@@ -567,6 +563,10 @@ def main(now: datetime | None = None) -> None:
     feed = day_feed(origin, day)
     base = f"https://api.github.com/repos/{repository}/actions/workflows/g11-free-runner.yml"
     if not feed or feed.get("status") == "WAITING_FOR_FIRST_VERIFIED_FEED":
+        from morning_guard_v1 import excluded
+        if now.hour < 22 and not feed.get("races") and excluded(origin, day):
+            print("G11_DAYTIME_RECOVERY=EXCLUDED_DAY_NO_AUTHORITY_NO_REGENERATION")
+            return
         url = base + "/runs?branch=main&per_page=100"
         status = daytime_recovery_decision(feed, _get(url, token)["workflow_runs"], now)
         if status == "DISPATCH_SAME_DAY_RESCUE":

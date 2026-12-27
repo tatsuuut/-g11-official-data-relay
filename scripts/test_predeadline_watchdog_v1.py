@@ -8,7 +8,7 @@ import json
 from types import SimpleNamespace
 
 from predeadline_watchdog_v1 import (_last_deadline, decide, main,
-    runner_retry_decision, morning_watchdog_decision,
+    runner_retry_decision, recover_morning,
     morning_predeadline_handoff_decision, RUNNER_NOT_ACQUIRED,
     morning_arm_plan, arm_morning_handoff, REPOSITORY)
 
@@ -82,11 +82,11 @@ class MorningArmTests(unittest.TestCase):
             if '/api/g11-feed?date=' in url:
                 full_reads.append(url)
                 return copy.deepcopy(self.feed if len(full_reads) == 1 or fresh is None else fresh)
-            self.assertIn('/actions/workflows/g11-free-runner.yml/runs?', url)
+            self.assertRegex(url, r'/actions/workflows/g11-(free-runner|morning-rescue)\.yml/runs\?')
             self.assertIn('status=', url)
             if incomplete:
                 return {'total_count': 1, 'workflow_runs': []}
-            if active:
+            if active is True or (active == "rescue" and "g11-morning-rescue.yml" in url):
                 status = url.split('status=')[1].split('&')[0]
                 return {'total_count': 1, 'workflow_runs': [{'head_branch': 'main', 'status': status}]}
             return {'total_count': 0, 'workflow_runs': []}
@@ -175,6 +175,39 @@ class MorningArmTests(unittest.TestCase):
                 self.assertEqual(result,'NOT_VERIFIED_MORNING_EVENT');self.assertEqual(sleeps, [])
                 self.assertEqual((posts,dispatches,urls),([],[],[]))
 
+    def test_rescue_arms_without_a_normal_run_and_requires_its_own_identity(self):
+        run = dict(self.event['workflow_run'], name='G11 morning rescue',
+                   path='.github/workflows/g11-morning-rescue.yml', event='workflow_dispatch',
+                   display_title='LIVE-morning-rescue-' + self.day)
+        result, _, posts, dispatches, _, urls = self.exercise(event={'workflow_run': run})
+        self.assertEqual(result, 'DISPATCH_ACCEPTED')
+        self.assertEqual(posts, [])
+        self.assertEqual(len(dispatches), 1)
+        self.assertTrue(any('g11-morning-rescue.yml/runs?' in url for url in urls))
+        for change in ({'name': 'runtime sync'}, {'path': '.github/workflows/g11-free-runner.yml'},
+                       {'event': 'schedule'}, {'event': 'push'}, {'conclusion': 'failure'},
+                       {'head_repository': {'full_name': 'someone/fork'}},
+                       {'display_title': 'LIVE-morning-rescue-2026-11-17'},
+                       {'display_title': 'LIVE-dry-run-' + self.day}):
+            with self.subTest(change=change):
+                result, _, posts, dispatches, _, urls = self.exercise(event={'workflow_run': dict(run, **change)})
+                self.assertEqual(result, 'NOT_VERIFIED_MORNING_EVENT')
+                self.assertEqual((posts, dispatches, urls), ([], [], []))
+
+    def test_normal_completion_rejects_nonlive_runs_and_waits_for_active_rescue(self):
+        run = self.event['workflow_run']
+        for change in ({'event': 'workflow_dispatch', 'display_title': 'LIVE-dry-run-' + self.day},
+                       {'event': 'workflow_dispatch', 'display_title': 'LIVE-morning-rescue-' + self.day},
+                       {'event': 'workflow_dispatch', 'display_title': 'LIVE-night-' + self.day},
+                       {'event': 'push', 'head_commit': {'message': '[daily-runtime-freeze]'}}):
+            with self.subTest(change=change):
+                result, _, posts, dispatches, _, urls = self.exercise(event={'workflow_run': dict(run, **change)})
+                self.assertEqual(result, 'NOT_VERIFIED_MORNING_EVENT')
+                self.assertEqual((posts, dispatches, urls), ([], [], []))
+        result, _, posts, dispatches, _, _ = self.exercise(active='rescue')
+        self.assertEqual(result, 'ACTIVE_RUNTIME')
+        self.assertEqual((posts, dispatches), ([], []))
+
     def test_delayed_wake_keeps_future_races_in_existing_runtime_and_night_stops(self):
         result, sleeps, posts, dispatches, _, _ = self.exercise('08:40:00')
         self.assertEqual(result,'DISPATCH_ACCEPTED');self.assertEqual(sleeps, [])
@@ -239,13 +272,35 @@ class WatchdogTests(unittest.TestCase):
         run["created_at"] = "2026-10-05T22:30:16Z"
         self.assertEqual(self.retry(run, jobs, annotations, at="2026-10-06T07:46:00+09:00"), "MORNING_WINDOW_CLOSED")
 
-    def test_normal_morning_is_idempotent_previous_night_is_not_today(self):
-        now = datetime.fromisoformat("2026-10-06T05:46:00+09:00")
-        today = {"operational_date_jst": "2026-10-06", "status": "PASS", "stage": "MORNING", "daily_runtime": {"immutable": True}}
-        self.assertEqual(morning_watchdog_decision(today, [], now), "MORNING_ALREADY_PUBLISHED")
-        today.update(operational_date_jst="2026-10-05", stage="NIGHT")
-        self.assertEqual(morning_watchdog_decision(today, [], now), "DISPATCH_MORNING")
-        self.assertEqual(morning_watchdog_decision({}, [{"status": "in_progress"}], now), "ACTIVE_RUNTIME")
+    def test_allocation_failure_reconciles_morning_but_preserves_night_retry(self):
+        now = datetime.fromisoformat("2026-12-27T06:30:00+09:00")
+        env = {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "fixture.json",
+               "GH_TOKEN": "test", "GITHUB_REPOSITORY": REPOSITORY, "G11_APP_ORIGIN": "https://example.invalid"}
+        for path, event, title, expected in (
+                ("g11-free-runner.yml", "schedule", "runtime sync", "guard"),
+                ("g11-free-runner.yml", "workflow_dispatch", "LIVE-morning-2026-12-27", "guard"),
+                ("g11-free-runner.yml", "workflow_dispatch", "LIVE-dry-run-2026-12-27", "skip"),
+                ("g11-free-runner.yml", "workflow_dispatch", "LIVE-morning-2026-12-26", "skip"),
+                ("g11-free-runner.yml", "workflow_dispatch", "LIVE-night-2026-12-26", "retry"),
+                ("g11-explicit-night-dispatcher.yml", "schedule", "runtime completion dispatch", "retry")):
+            run, jobs, annotations = self.allocation_case(path)
+            run.update(event=event, display_title=title, created_at="2026-12-26T21:20:00Z", name="runtime sync")
+            jobs[0]["id"] = 42
+            with self.subTest(path=path, title=title), mock.patch.dict("os.environ", env, clear=True), \
+                 mock.patch("predeadline_watchdog_v1.Path.read_text", return_value=json.dumps({"workflow_run":run})), \
+                 mock.patch("predeadline_watchdog_v1._get", side_effect=[run, {"jobs":jobs}, annotations]), \
+                 mock.patch("morning_guard_v1.request_morning", return_value="ACTIVE_RUNTIME") as guard, \
+                 mock.patch("predeadline_watchdog_v1._post") as post:
+                main(now)
+                if expected == "guard":
+                    guard.assert_called_once_with(now, "test", env["G11_APP_ORIGIN"], "rescue")
+                else:
+                    guard.assert_not_called()
+                if expected == "retry":
+                    post.assert_called_once_with(
+                        f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{run['id']}/rerun-failed-jobs", "test")
+                else:
+                    post.assert_not_called()
 
     def test_december_floor_preserves_night_and_ignores_early_morning_allocation(self):
         run, jobs, annotations = self.allocation_case()
@@ -262,27 +317,26 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(self.retry(run, jobs, annotations, "2026-12-04T06:22:00+09:00"),
                          "RETRY_ALLOCATION")
 
-    def test_morning_retry_limit_and_closed_window(self):
-        now = datetime.fromisoformat("2026-10-06T05:46:00+09:00")
-        runs = [{"event": "workflow_dispatch", "created_at": "2026-10-05T20:00:00Z", "status": "completed"}] * 3
-        self.assertEqual(morning_watchdog_decision({}, runs, now), "MORNING_RETRY_LIMIT")
-        self.assertEqual(morning_watchdog_decision({}, [], datetime.fromisoformat("2026-10-06T08:00:00+09:00")), "OUTSIDE_MORNING_WINDOW")
+    def test_watchdog_never_falls_back_to_normal_morning_or_live_when_guard_holds(self):
+        origin = "https://example.invalid"
+        for clock, decision in (("06:21:59", "OUTSIDE_MORNING_WINDOW"),
+                                ("06:22:00", "ACTIVE_RUNTIME"), ("06:32:00", "MORNING_RETRY_LIMIT"),
+                                ("06:42:00", "EXCLUDED_DAY"), ("07:35:00", "OUTSIDE_MORNING_WINDOW")):
+            now = datetime.fromisoformat("2026-12-27T" + clock + "+09:00")
+            with self.subTest(decision=decision), mock.patch("morning_guard_v1.request_morning", return_value=decision) as guard, \
+                 mock.patch("predeadline_watchdog_v1._get") as get, mock.patch("predeadline_watchdog_v1._post") as post:
+                recover_morning(now, "token", REPOSITORY, origin)
+                guard.assert_called_once_with(now, "token", origin, "rescue")
+                get.assert_not_called()
+                post.assert_not_called()
 
-    def test_deferred_morning_uses_bounded_retry_window_from_december_4(self):
-        def at(clock):
-            return datetime.fromisoformat("2026-12-04T" + clock + "+09:00")
-
-        before = [{"event": "workflow_dispatch", "created_at": "2026-12-03T20:00:00Z"}] * 3
-        current = [{"event": "workflow_dispatch", "created_at": "2026-12-03T21:20:00Z"}] * 3
-        self.assertEqual(morning_watchdog_decision({}, [], at("06:19:59")), "OUTSIDE_MORNING_WINDOW")
-        self.assertEqual(morning_watchdog_decision({}, [], at("06:21:59")), "OUTSIDE_MORNING_WINDOW")
-        self.assertEqual(morning_watchdog_decision({}, before, at("06:22:00")), "DISPATCH_MORNING")
-        self.assertEqual(morning_watchdog_decision({}, current, at("06:22:00")), "MORNING_RETRY_LIMIT")
-        self.assertEqual(morning_watchdog_decision({}, [], at("07:35:00")), "OUTSIDE_MORNING_WINDOW")
-        with mock.patch("predeadline_watchdog_v1._get") as get, mock.patch("predeadline_watchdog_v1._post") as post:
-            from predeadline_watchdog_v1 import recover_morning
-            recover_morning(at("06:21:59"), "token", REPOSITORY, "https://example.invalid")
-            get.assert_not_called()
+    def test_guard_error_never_sends_another_request(self):
+        now = datetime.fromisoformat("2026-12-27T06:22:00+09:00")
+        with mock.patch("morning_guard_v1.request_morning", side_effect=TimeoutError) as guard, \
+             mock.patch("predeadline_watchdog_v1._post") as post:
+            with self.assertRaises(TimeoutError):
+                recover_morning(now, "test", REPOSITORY, "https://example.invalid")
+            guard.assert_called_once()
             post.assert_not_called()
 
     def test_verified_last_race_and_missing_scheduler(self):
@@ -350,7 +404,8 @@ class MorningPredeadlineHandoffTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {
             "GH_TOKEN": "test", "GITHUB_REPOSITORY": "tatsuuut/-g11-official-data-relay",
             "G11_APP_ORIGIN": "https://example.invalid", "GITHUB_EVENT_NAME": "schedule"
-        }), mock.patch("predeadline_watchdog_v1._get", side_effect=get), \
+        }), mock.patch("morning_guard_v1.request_morning", return_value="MORNING_ALREADY_PUBLISHED"), \
+             mock.patch("predeadline_watchdog_v1._get", side_effect=get), \
              mock.patch("predeadline_watchdog_v1._post", side_effect=post_error) as post:
             if post_error:
                 with self.assertRaises(type(post_error)):
@@ -453,21 +508,24 @@ class MorningPredeadlineHandoffTests(unittest.TestCase):
             with mock.patch.dict("os.environ", {
                 "GH_TOKEN": "test", "GITHUB_REPOSITORY": "tatsuuut/-g11-official-data-relay",
                 "G11_APP_ORIGIN": "https://example.invalid", "GITHUB_EVENT_NAME": "schedule"
-            }), mock.patch("predeadline_watchdog_v1._get", side_effect=HTTPError("url", code, "blocked", {}, None)), \
+            }), mock.patch("morning_guard_v1.request_morning", return_value="MORNING_ALREADY_PUBLISHED"), \
+                 mock.patch("predeadline_watchdog_v1._get", side_effect=HTTPError("url", code, "blocked", {}, None)), \
                  mock.patch("predeadline_watchdog_v1._post") as post:
                 with self.assertRaises(HTTPError):
                     main(self.now)
                 post.assert_not_called()
 
-    def test_absent_morning_uses_original_recovery_not_predeadline(self):
+    def test_absent_morning_is_dispatched_only_by_rescue_guard(self):
         with mock.patch.dict("os.environ", {
             "GH_TOKEN": "test", "GITHUB_REPOSITORY": "tatsuuut/-g11-official-data-relay",
             "G11_APP_ORIGIN": "https://example.invalid", "GITHUB_EVENT_NAME": "schedule"
-        }), mock.patch("predeadline_watchdog_v1._get", side_effect=[{}, {"workflow_runs": []}, {"workflow_runs": []}]), \
+        }), mock.patch("morning_guard_v1.request_morning", return_value="DISPATCH_MORNING") as guard, \
+             mock.patch("predeadline_watchdog_v1._get") as get, \
              mock.patch("predeadline_watchdog_v1._post") as post:
             main(self.now)
-            self.assertEqual(post.call_count, 1)
-            self.assertEqual(post.call_args.args[2]["inputs"]["phase"], "morning")
+            guard.assert_called_once_with(self.now, "test", "https://example.invalid", "rescue")
+            get.assert_not_called()
+            post.assert_not_called()
 
 
 class FailedLiveRecoveryTests(unittest.TestCase):
@@ -675,17 +733,27 @@ class DaytimeMissingMorningTests(unittest.TestCase):
         self.now = datetime.fromisoformat('2026-10-22T09:00:00+09:00')
         self.env = {'GH_TOKEN':'test','GITHUB_REPOSITORY':'tatsuuut/-g11-official-data-relay',
                     'G11_APP_ORIGIN':'https://example.invalid','GITHUB_EVENT_NAME':'schedule'}
-    def run_missing(self, feeds, runs):
+    def run_missing(self, feeds, runs, excluded=False):
         reads=iter(feeds)
         def get(url, token=None):
             if '/api/g11-feed' in url:
                 value=next(reads)
                 if isinstance(value, Exception): raise value
                 return value
+            self.assertFalse(excluded, 'Excluded days must stop before any runtime lookup')
             return {'workflow_runs':runs}
-        with mock.patch.dict('os.environ',self.env), mock.patch('predeadline_watchdog_v1._get',side_effect=get), mock.patch('predeadline_watchdog_v1._post') as post:
+        with mock.patch.dict('os.environ',self.env), mock.patch('predeadline_watchdog_v1._get',side_effect=get), \
+                mock.patch('morning_guard_v1.excluded',return_value=excluded) as check, \
+                mock.patch('predeadline_watchdog_v1._post') as post:
             main(self.now)
+            if excluded or post.called:
+                check.assert_called_once_with(self.env['G11_APP_ORIGIN'], self.now.date().isoformat())
         return post
+    def test_eight_oclock_excluded_day_cannot_dispatch_same_day_rescue(self):
+        self.now = datetime.fromisoformat('2026-12-27T08:00:00+09:00')
+        for missing in (HTTPError('url',404,'missing',{},None), {'status':'WAITING_FOR_FIRST_VERIFIED_FEED'}):
+            with self.subTest(missing=missing):
+                self.run_missing([missing],[],excluded=True).assert_not_called()
     def test_missing_feed_404_recovers_once_with_current_day_and_main(self):
         error=HTTPError('url',404,'missing',{},None)
         post=self.run_missing([error,error],[])
@@ -798,6 +866,7 @@ curl() {
                 '''))
             env = dict(os.environ, GH_TOKEN='test', GITHUB_RUN_ID='39915815315',
                        GITHUB_RUN_NUMBER='200', GITHUB_REPOSITORY='tatsuuut/-g11-official-data-relay',
+                       GITHUB_OUTPUT=str(Path(tmp) / 'action-output'),
                        GITHUB_REF='refs/heads/main', TEST_PYTHON=sys.executable,
                        TEST_DISPATCH_DRIVER=str(driver),
                        PYTHONPATH=str(Path(__file__).resolve().parent),
@@ -892,6 +961,7 @@ date() {
             env = dict(os.environ, TEST_HOUR=str(hour), EVENT_NAME=event,
                        COMMIT_MESSAGE=message, REQUESTED_PHASE=phase,
                        REQUESTED_DATE='', SCHEDULE_EXPRESSION=schedule,
+                       GITHUB_WORKSPACE=str(Path(__file__).resolve().parents[1]),
                        GITHUB_OUTPUT=str(out))
             r = subprocess.run(['bash', '-c', stubs + script], env=env,
                                capture_output=True, text=True, timeout=10)

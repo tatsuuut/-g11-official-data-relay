@@ -627,6 +627,7 @@ jobs:
           python3 -m unittest discover -s scripts -p test_scheduled_phase_routing.py -v
           python3 -m unittest discover -s scripts -p test_predeadline_dispatch_v1.py -v
           python3 -m unittest discover -s scripts -p test_predeadline_watchdog_v1.py -q
+          python3 -m unittest discover -s scripts -p test_morning_guard_v1.py -v
 
       - name: Verify rescue transport with distinct stored and display responses
         run: python3 -m unittest discover -s scripts -p test_rescue_transport_contract_v1.py -q
@@ -645,7 +646,8 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
           ref: main
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
+          persist-credentials: false
           path: .g11-private
           fetch-depth: 1
 
@@ -659,6 +661,9 @@ jobs:
         run: |
           set -euo pipefail
           "$(go env GOPATH)/bin/actionlint" \
+            .github/workflows/g11-morning-rescue.yml \
+            .github/workflows/g11-morning-wake.yml \
+            .github/workflows/g11-predeadline-critical-watchdog.yml \
             .github/workflows/g11-free-runner.yml \
             .github/workflows/g11-isolated-live-research.yml \
             .github/workflows/g11-explicit-night-dispatcher.yml \
@@ -741,7 +746,7 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
           ref: 4cccd89537ea98fc41ddbe55ff204ac7c0f6c02e
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-rescue-settlement
           persist-credentials: false
 
@@ -791,7 +796,7 @@ jobs:
         with:
           repository: ${{secrets.PRIVATE_SOURCE_REPO}}
           ref: b30031c6b9500a7e7bcf0391ced0d85df8575850
-          token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
           path: .g11-bound-model-guard
           sparse-checkout: g11/wild_pack/v1/wild4_lifecycle_v1.py
           sparse-checkout-cone-mode: false
@@ -807,7 +812,7 @@ jobs:
         with:
           repository: ${{secrets.PRIVATE_SOURCE_REPO}}
           ref: 7260ad5833722c2b803612507ea4fc7cc98ad91d
-          token: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
           path: .g11-publication-source-guard
           sparse-checkout: g11/wild_pack/v1/goripan_public_projection_v1.py
           sparse-checkout-cone-mode: false
@@ -944,7 +949,7 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
           ref: da010812e0d4e94738161b1fe810c2fa4e21a268
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-retained-projection
           persist-credentials: false
 
@@ -967,7 +972,7 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
           ref: 80f17be765f135d85e4b0efd7aa0b4d8c9417c14
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-thirty-budget
           persist-credentials: false
 

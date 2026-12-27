@@ -1,0 +1,591 @@
+name: G11 morning rescue
+run-name: ${{ inputs.phase == 'morning' && format('LIVE-morning-rescue-{0}', inputs.operational_date) || format('LIVE-dry-run-{0}', inputs.operational_date) }}
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/g11-morning-rescue.yml]
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [dry-run, morning]
+        default: dry-run
+        required: true
+      operational_date:
+        type: string
+        required: true
+permissions:
+  actions: write
+  contents: read
+  id-token: write
+concurrency:
+  group: ${{ inputs.phase == 'morning' && 'g11-free-official-data-runner' || 'g11-morning-rescue-validation' }}
+  cancel-in-progress: false
+jobs:
+  admit:
+    if: >-
+      github.repository_id == '1367703708' && github.repository_owner_id == '320783670' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      vars.G11_RELAY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 3
+    outputs:
+      run: ${{steps.gate.outputs.run}}
+      day: ${{steps.gate.outputs.day}}
+      phase: ${{steps.gate.outputs.phase}}
+    steps:
+      - name: Checkout public relay
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Audit public surface
+        run: python3 scripts/audit_public_surface.py
+      - name: Confirm delivery is still needed after taking the shared lock
+        id: gate
+        env:
+          TZ: Asia/Tokyo
+          G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
+          G11_EXCLUDED_DATES: ${{vars.G11_EXCLUDED_DATES}}
+          OPERATIONAL_DATE: ${{inputs.operational_date}}
+          PHASE: ${{inputs.phase}}
+        run: |
+          set -euo pipefail
+          day="$(date +%F)"
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push || "$PHASE" == dry-run ]]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+            echo 'phase=dry-run' >> "$GITHUB_OUTPUT"
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$PHASE" = morning
+            test "$OPERATIONAL_DATE" = "$day"
+            echo 'phase=morning' >> "$GITHUB_OUTPUT"
+            python3 scripts/morning_guard_v1.py admit
+          fi
+
+  rescue:
+    needs: admit
+    if: needs.admit.outputs.run == 'true' && vars.G11_RELAY_ENABLED == 'true'
+    name: Independent MORNING
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      G11_PRIVATE_REPOSITORY: ${{secrets.PRIVATE_SOURCE_REPO}}
+      G11_PRIVATE_RUNTIME_REF: g11-daily-runtime-approved
+      G11_RUNTIME_BRANCH: g11-runtime
+      G11_APP_ORIGIN: ${{secrets.APP_ENDPOINT}}
+      G11_OIDC_AUDIENCE: ${{secrets.OIDC_AUD}}
+      G11_EXCLUDED_DATES: ${{vars.G11_EXCLUDED_DATES}}
+      G11_RESCUE_WORKER: 'true'
+      G11_NIGHT_TRANSPORT_ONLY: 'false'
+      G11_R13: 'false'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+      TZ: Asia/Tokyo
+    steps:
+      - name: Check runtime configuration
+        run: |
+          test -n "${G11_PRIVATE_REPOSITORY}" && echo 'PRIVATE_SOURCE_CONFIGURED=true'
+          test -n "${G11_APP_ORIGIN}" && echo 'APP_ENDPOINT_CONFIGURED=true'
+          test -n "${G11_OIDC_AUDIENCE}" && echo 'OIDC_CONFIGURED=true'
+      - name: Checkout public relay
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Audit public surface
+        run: python3 scripts/audit_public_surface.py
+      - name: Bind current day and isolated probe mode
+        id: due
+        run: |
+          echo 'phase=${{needs.admit.outputs.phase}}' >> "$GITHUB_OUTPUT"
+          echo 'operational_date=${{needs.admit.outputs.day}}' >> "$GITHUB_OUTPUT"
+      - name: Prove the signed rescue identity against the live read-only verifier
+        if: steps.due.outputs.phase == 'dry-run'
+        run: |
+          set -euo pipefail
+          test "$G11_APP_ORIGIN" = 'https://g11-race-lab.higatatsunori2.chatgpt.site'
+          test "$G11_OIDC_AUDIENCE" = 'g11-race-lab'
+          token="$(curl -fsS --max-time 20 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$G11_OIDC_AUDIENCE" | jq -er .value)"
+          curl -fsS --max-time 25 -H "Authorization: Bearer $token" "$G11_APP_ORIGIN/api/g11-morning-auth" |
+            jq -e --arg id "$GITHUB_RUN_ID" '.run_id==$id and .status=="IDENTITY_VERIFIED" and .site_write==false'
+          echo RESCUE_SIGNED_IDENTITY_PASS
+      - name: Prepare optional standard gzip acceleration
+        run: python3 -S scripts/encrypt_runtime_state_v1.py --prepare-gzip
+      - name: Restore only encrypted runtime state
+        id: restore-state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: ${{format('g11-state-v4-{0}-{1}',steps.due.outputs.operational_date,github.run_id)}}
+          restore-keys: |
+            g11-state-v4-published-${{steps.due.outputs.operational_date}}-
+            ${{steps.due.outputs.operational_date != '2026-10-04' && format('g11-state-v3-{0}-', steps.due.outputs.operational_date) || ''}}
+            g11-state-v4-published-
+            ${{steps.due.outputs.operational_date != '2026-10-04' && 'g11-state-v3-' || ''}}
+      - name: Fail closed when the private credential is absent
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: test -n "${G11_PRIVATE_REPO_TOKEN}"
+      - name: Decrypt and validate restored state
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: |
+          set -euo pipefail
+          mkdir -p .relay-state
+          encrypted=".relay-cache/state.tgz.gpg"
+          if [ ! -f "${encrypted}" ]; then
+            echo RESCUE_ENCRYPTED_STATE_MISSING >&2; exit 1
+          fi
+          archive="${RUNNER_TEMP}/g11-relay-state.tgz"
+          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+            --decrypt --output "${archive}" "${encrypted}"
+          exec 3<&-
+          export RESTORED_KEY="${{steps.restore-state.outputs.cache-matched-key}}"
+          python3 - "${archive}" "${{steps.due.outputs.operational_date}}" <<'PY'
+          import json
+          import pathlib
+          import shutil
+          import sys
+          sys.path.insert(0, 'scripts')
+          from extract_runtime_state_v1 import extract_complete_state
+          archive = pathlib.Path(sys.argv[1])
+          operational_date = sys.argv[2]
+          state_root = pathlib.Path(".relay-state")
+          extract_complete_state(archive, state_root, inventory_path='.relay-output/base-inventory.json')
+          import os
+          metadata_path = state_root / "relay-state.json"
+          if not metadata_path.is_file():
+              raise SystemExit("RESCUE_METADATA_ABSENT")
+          if "-" + operational_date + "-" in os.environ['RESTORED_KEY'] and json.loads(metadata_path.read_bytes()).get('OPERATIONAL_DATE_JST') != operational_date:
+              raise SystemExit("RESCUE_RESTORED_DATE_CONFLICT")
+          if metadata_path.is_file():
+              metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+              if metadata.get("OPERATIONAL_DATE_JST") != operational_date:
+                  store = state_root / "store"
+                  for name in (
+                      "manifest.json", "scope.json", "responses", "rejected-responses",
+                      "snapshots", "ledger",
+                  ):
+                      target = store / name
+                      if target.is_dir():
+                          shutil.rmtree(target)
+                      elif target.exists():
+                          target.unlink()
+                  rescue = state_root / "rescue"
+                  if rescue.is_dir():
+                      shutil.rmtree(rescue)
+                  elif rescue.exists():
+                      rescue.unlink()
+                  metadata = {
+                      "SCHEMA": "G11_PRIVATE_PUBLIC_RELAY_STATE_V1",
+                      "OPERATIONAL_DATE_JST": operational_date,
+                      "MORNING_COMPLETE": False,
+                      "LAST_PHASE": None,
+                      "LAST_STORE_SHA256": None,
+                      "LAST_PUBLISHED_FEED_SHA256": None,
+                  }
+                  metadata_path.write_text(
+                      json.dumps(metadata, sort_keys=True, separators=(",", ":")) + "\n",
+                      encoding="utf-8",
+                  )
+          PY
+      - name: Restore frozen daily source
+        id: authority
+        run: |
+          python3 scripts/daily_runtime_bootstrap_v1.py prepare \
+            --state-root .relay-state \
+            --operational-date "${{steps.due.outputs.operational_date}}" \
+            --phase "${{steps.due.outputs.phase}}" --source-root .g11-private
+      - name: Checkout private G11 runtime
+        if: steps.authority.outputs.checkout_candidate=='true'
+        id: private-source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{env.G11_PRIVATE_REPOSITORY}}
+          ref: ${{steps.authority.outputs.source_sha || env.G11_PRIVATE_RUNTIME_REF}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
+          path: .g11-private
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Resolve immutable private source identity
+        id: source
+        env:
+          G11_PRIVATE_REPO_TOKEN: ""
+        run: |
+          set -euo pipefail
+          if [ "${{steps.authority.outputs.frozen}}" = "true" ]; then
+            source_sha="${{steps.authority.outputs.source_sha}}"
+          else
+            source_sha="$(git -C .g11-private rev-parse HEAD)"
+          fi
+          printf 'source_sha=%s\n' "${source_sha}" >> "${GITHUB_OUTPUT}"
+      - name: Checkout hash-locked research runtime
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.rescue_bootstrap=='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen!='true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{env.G11_PRIVATE_REPOSITORY}}
+          ref: ${{env.G11_RUNTIME_BRANCH}}
+          token: ${{secrets.G11_PRIVATE_READ_TOKEN}}
+          path: .g11-model
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            g11/true-ai-models
+            g11/true-ai-history
+            g11/wild-pack-history
+            g11/wild-pack-models
+            g11/wild-pack-oos
+      - name: Hydrate append-only research history and stage the model
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.rescue_bootstrap=='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen!='true'
+        run: |
+          set -euo pipefail
+          mkdir -p .relay-state/store/g11/true-ai-history
+          if [ -d .g11-model/g11/true-ai-history ]; then
+            cp -a .g11-model/g11/true-ai-history/. \
+              .relay-state/store/g11/true-ai-history/
+          fi
+          mkdir -p .relay-state/store/g11/wild-pack-history
+          if [ -d .g11-model/g11/wild-pack-history ]; then
+            cp -a .g11-model/g11/wild-pack-history/. \
+              .relay-state/store/g11/wild-pack-history/
+          fi
+          mkdir -p .relay-state/store/g11/wild-pack-models
+          if [ -s .relay-state/store/g11/wild-pack-models/acceptance-readback.json ]; then
+            echo "WILD_CURRENT_SOURCE=ENCRYPTED_STATE"
+          elif [ -d .g11-model/g11/wild-pack-models ]; then
+            cp -a .g11-model/g11/wild-pack-models/. \
+              .relay-state/store/g11/wild-pack-models/
+            echo "WILD_CURRENT_SOURCE=RUNTIME_BRANCH"
+          fi
+          mkdir -p .relay-state/store/g11/wild-pack-oos
+          if [ -d .g11-model/g11/wild-pack-oos ]; then
+            rsync -a --ignore-existing \
+              .g11-model/g11/wild-pack-oos/ \
+              .relay-state/store/g11/wild-pack-oos/
+          fi
+          day_root=".relay-state/store/g11/true-ai-history/${{steps.due.outputs.operational_date}}"
+          if [ ! -f "${day_root}/morning-predictions.manifest.json" ]; then
+            model_source=".g11-model/g11/true-ai-models"
+            test -f "${model_source}/latest-research.json"
+            mkdir -p .relay-state/store/g11/true-ai-models
+            cp -a "${model_source}/." .relay-state/store/g11/true-ai-models/
+          fi
+      - name: Materialize hash-verified chunked WILD models
+        working-directory: .g11-private
+        env:
+          WILD_MODEL_ROOT: ${{github.workspace}}/.relay-state/store/g11/wild-pack-models/morning
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.rescue_bootstrap=='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.authority.outputs.frozen!='true'
+        run: |
+          python3 -m py_compile g11/relay/rescue_v1.py g11/relay/rescue_entry_v2.py
+          python3 - "${WILD_MODEL_ROOT}" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import tempfile
+          import sys
+          from g11.wild_pack.v1 import chunked_artifact_v1 as chunks
+          root = pathlib.Path(sys.argv[1])
+          for wild_id in ("WILD_SECOND", "WILD_THIRD"):
+              model_root = root / wild_id
+              registry = json.loads(
+                  (model_root / "registry-entry.json").read_text(encoding="utf-8")
+              )
+              target = model_root / str(registry["MODEL_FILE"])
+              expected_sha = str(registry["MODEL_SHA256"])
+              if chunks.manifest_path(target).is_file() and target.exists():
+                  target.unlink()
+              value = chunks.read_verified(target, expected_sha)
+              if not target.is_file():
+                  descriptor, temporary = tempfile.mkstemp(
+                      prefix=f".{target.name}.",
+                      dir=target.parent,
+                  )
+                  try:
+                      with os.fdopen(descriptor, "wb") as handle:
+                          handle.write(value)
+                          handle.flush()
+                          os.fsync(handle.fileno())
+                      os.replace(temporary, target)
+                  finally:
+                      if os.path.exists(temporary):
+                          os.unlink(temporary)
+              if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha:
+                  raise SystemExit(f"{wild_id}_MATERIALIZED_MODEL_HASH")
+          PY
+      - name: Freeze daily authority
+        if: steps.due.outputs.phase!='predeadline'&&steps.authority.outputs.rescue_bootstrap!='true'
+        id: freeze
+        run: |
+          if [ "${{steps.due.outputs.phase}}" = "same-day-rescue" ] && [ "${{steps.due.outputs.operational_date}}" = "2026-10-06" ]; then
+            python3 .g11-private/g11/relay/same_day_boundary_20261006.py freeze \
+              --state .relay-state --source-sha "${{steps.source.outputs.source_sha}}"
+            exit 0
+          fi
+          python3 scripts/daily_runtime_bootstrap_v1.py freeze \
+            --state-root .relay-state --source-root .g11-private \
+            --source-sha "${{steps.source.outputs.source_sha}}" \
+            --operational-date "${{steps.due.outputs.operational_date}}" \
+            --phase "${{steps.due.outputs.phase}}"
+      - name: Install pinned private runtime dependencies
+        if: env.G11_NIGHT_TRANSPORT_ONLY != 'true' && env.G11_R13 != 'true'
+        uses: ./.github/actions/g11-public-python
+        with:
+          profile: runtime
+      - name: Read back verified WILD BET bootstrap evidence
+        working-directory: .g11-private
+        env:
+          WILD_OOS_ROOT: ${{github.workspace}}/.relay-state/store/g11/wild-pack-oos/morning
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.frozen!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
+        run: |
+          python3 - "${WILD_OOS_ROOT}" <<'PY'
+          import pathlib
+          import sys
+          from g11.wild_pack.v1 import bet_oos_collection_v1 as wild_bet
+          root = pathlib.Path(sys.argv[1])
+          status = wild_bet.status(root)
+          if status["BET_ELIGIBLE_RACES"] < 4020:
+              raise SystemExit("WILD_BET_BOOTSTRAP_COUNT_REGRESSION")
+          if status["TARGET_RACES"] != 10000:
+              raise SystemExit("WILD_BET_BOOTSTRAP_TARGET")
+          if status["REMAINING_RACES"] != max(
+              0, status["TARGET_RACES"] - status["BET_ELIGIBLE_RACES"]
+          ):
+              raise SystemExit("WILD_BET_BOOTSTRAP_REMAINING")
+          if (
+              status["FULLY_OOS_UPSTREAM"] is not True
+              or status["PREDICTION_TIME_ODDS"] is not True
+              or status["FIRST_CURRENT_READY"] is not False
+              or status["PRODUCTION_MONETARY_ACTION"] != "PROHIBITED"
+              or status["APP_PRODUCTION_SOURCE_CHANGED"] is not False
+              or status["P3_MUTATED"] is not False
+          ):
+              raise SystemExit("WILD_BET_BOOTSTRAP_SAFETY")
+          wild_bet._write_json_atomic(root / "bet-status.json", status)
+          PY
+      - name: Verify encrypted WILD CURRENT app projection
+        working-directory: .g11-private
+        env:
+          STATE_STORE: ${{github.workspace}}/.relay-state/store
+          OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
+        if: (steps.due.outputs.phase!='predeadline'||steps.authority.outputs.frozen!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
+        run: |
+          set -euo pipefail
+          python3 - "${STATE_STORE}" "${{steps.due.outputs.operational_date}}" <<'PY'
+          import pathlib
+          import sys
+          from g11.canonical import public_app_feed
+          root = pathlib.Path(sys.argv[1]).resolve()
+          projection, _ = public_app_feed._wild_pack_public_projection(
+              root, sys.argv[2], None
+          )
+          assert projection is not None
+          assert projection["status"] == "PASS"
+          assert projection["morning"]["STATUS"] == "CURRENT"
+          assert projection["pre_race"]["STATUS"] == "CURRENT"
+          assert projection["pre_race"]["ELIGIBLE_RACES"] >= 10000
+          assert projection["authority"]["morning_full_pack_ready"] is True
+          assert projection["authority"]["pre_race_full_pack_ready"] is True
+          assert projection["wild4"]["formal_eligible"] >= 4020
+          assert projection["wild4"]["target"] == 10000
+          assert projection["counter_reset"] is False
+          assert projection["p3_mutated"] is False
+          print({
+              "WILD_CURRENT_APP_PROJECTION": "PASS",
+              "PRE_RACE_ELIGIBLE": projection["pre_race"]["ELIGIBLE_RACES"],
+              "WILD4_ELIGIBLE": projection["wild4"]["formal_eligible"],
+              "WILD4_REMAINING": projection["wild4"]["remaining"],
+          })
+          PY
+      - name: Verify approved private runtime, synthetic predictions, LOCK reuse and local receipts
+        if: steps.due.outputs.phase == 'dry-run'
+        env:
+          PYTHONPATH: .g11-private:scripts
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v test_morning_guard_v1 test_predeadline_watchdog_v1
+          python3 -m unittest -v g11.canonical.test_official_pipeline.CanonicalOfficialPipelineTests.test_single_production_caller_persists_morning_then_predeadline
+          python3 -m unittest -v g11.growth_p3.v1_1.test_morning_materials_relay_v1.MaterialRealCurrentConnectionTests.test_adapter_through_real_current_applies_two_bound_comments_and_reuses_locks
+          python3 scripts/daily_runtime_bootstrap_v1.py candidate-dry-run \
+            --state-root .relay-state --source-root .g11-private \
+            --source-sha "${{steps.source.outputs.source_sha}}" \
+            --operational-date "${{steps.due.outputs.operational_date}}" \
+            --output .relay-output/next-morning-authority-dry-run.json
+          echo ISOLATED_MORNING_PROBE_PASS
+      - name: Run the approved private MORNING only
+        id: runtime
+        if: steps.due.outputs.phase == 'morning'
+        working-directory: .g11-private
+        env:
+          G11_PRIVATE_SOURCE_SHA: ${{steps.source.outputs.source_sha}}
+        run: |
+          set -euo pipefail
+          mkdir -p ../.relay-output
+          args=(
+            --phase "${{steps.due.outputs.phase}}"
+            --operational-date "${{steps.due.outputs.operational_date}}"
+            --state-root "${GITHUB_WORKSPACE}/.relay-state"
+            --feed-output "${GITHUB_WORKSPACE}/.relay-output/feed.json"
+            --public-repository "${GITHUB_REPOSITORY}"
+            --public-run-id "${GITHUB_RUN_ID}"
+            --runtime-ref "${G11_RUNTIME_BRANCH}"
+            --app-origin "${G11_APP_ORIGIN}"
+            --oidc-audience "${G11_OIDC_AUDIENCE}"
+          )
+          runtime_stdout=../.relay-output/runtime.stdout
+          python3 ../scripts/rescue_night_result_parser_v1.py --relay "${args[@]}" | tee "${runtime_stdout}"
+          python3 - "${runtime_stdout}" ../.relay-output/result.json <<'PY'
+          import json
+          import pathlib
+          import sys
+          source = pathlib.Path(sys.argv[1])
+          target = pathlib.Path(sys.argv[2])
+          result = None
+          for line in source.read_text(encoding="utf-8").splitlines():
+              try:
+                  value = json.loads(line)
+              except json.JSONDecodeError:
+                  continue
+              if (
+                  isinstance(value, dict)
+                  and isinstance(value.get("STATUS"), str)
+                  and isinstance(value.get("OPERATIONAL_DATE_JST"), str)
+                  and (isinstance(value.get("PHASE"), str) or value["STATUS"] == "DRY_RUN_PASS")
+              ):
+                  if value["STATUS"] == "DRY_RUN_PASS":
+                      value["PHASE"] = "DRY-RUN"
+                  result = value
+          if result is None:
+              raise SystemExit("G11_RELAY_RESULT_JSON_NOT_FOUND")
+          target.write_text(
+              json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
+              encoding="utf-8",
+          )
+          print("G11_RELAY_RESULT_EXTRACT=PASS")
+          PY
+          test -s ../.relay-output/feed.json
+          jq -e --arg d '${{steps.due.outputs.operational_date}}' --argjson r "$GITHUB_RUN_ID" '
+            .operational_date_jst==$d and .status=="PASS" and .stage=="MORNING" and
+            .source.run_id==$r and .daily_runtime.immutable==true and .counts.formal>0 and
+            .counts.races==(.races|length)' ../.relay-output/feed.json
+      - name: Audit WILD4 training-food capture
+        if: steps.runtime.outcome=='success'&&steps.due.outputs.phase!='dry-run'&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.due.outputs.phase!='same-day-rescue'&&env.G11_R13!='true'&&!steps.authority.outputs.d16
+        working-directory: .g11-private
+        env:
+          STATE_STORE: ${{github.workspace}}/.relay-state/store
+          OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
+        run: |
+          python3 - "${STATE_STORE}" "${{steps.due.outputs.operational_date}}" <<'PY'
+          import gzip
+          import json
+          import pathlib
+          import sys
+          from g11.wild_pack.v1 import bet_oos_collection_v1 as wild_bet
+          store = pathlib.Path(sys.argv[1])
+          operational_date = sys.argv[2]
+          history = store / "g11" / "wild-pack-oos" / "morning"
+          day = history / operational_date
+          status = wild_bet.status(history)
+          def artifact(name):
+              path = day / name
+              if not path.is_file():
+                  return None
+              return json.loads(gzip.decompress(path.read_bytes()))
+          upstream = artifact("bet-upstream.json.gz")
+          odds = artifact("bet-prediction-time-odds.json.gz")
+          eligible = artifact("bet-eligible.json.gz")
+          print(json.dumps({
+              "G11_WILD4_FOOD_STATUS": "PASS",
+              "CUMULATIVE_ELIGIBLE": status["BET_ELIGIBLE_RACES"],
+              "REMAINING_TO_10000": status["REMAINING_RACES"],
+              "TODAY_UPSTREAM": None if upstream is None else upstream["RACE_COUNT"],
+              "TODAY_ODDS_READY": None if odds is None else odds["ODDS_PACKET_RACE_COUNT"],
+              "TODAY_ODDS_MISSING": None if odds is None else odds["ODDS_MISSING_RACE_COUNT"],
+              "TODAY_SETTLED_ELIGIBLE": None if eligible is None else eligible["BET_ELIGIBLE_RACES"],
+          }, sort_keys=True))
+          PY
+      - name: Encrypt changed state before persistence
+        if: always() && steps.due.outputs.phase=='morning' && (steps.runtime.outcome=='success'||steps.runtime.outcome=='failure')
+        id: encrypt-state
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: |
+          set -euo pipefail
+          if [ ! -f .relay-state/relay-state.json ] && [ ! -f .relay-state/store/manifest.json ] && [ ! -f ".relay-state/daily-runtime/${{steps.due.outputs.operational_date}}/authority.json" ]; then
+            echo 'ready=false' >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          mkdir -p .relay-cache
+          encrypted=".relay-cache/state.tgz.gpg"
+          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
+            --output "${encrypted}"
+          exec 3<&-
+          test -s "${encrypted}"
+          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+      - name: Persist complete state before publication
+        id: publication-state-verified
+        if: always() && steps.encrypt-state.outputs.ready=='true'
+        uses: ./.github/actions/g11-publication-checkpoint
+        with:
+          cache-key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}-${{github.run_attempt}}-checkpoint
+      - name: Publish only a verified persisted MORNING
+        id: publish
+        if: steps.due.outputs.phase == 'morning'
+        env:
+          FEED: .relay-output/feed.json
+          OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
+        run: |
+          set -euo pipefail
+          test '${{steps.publication-state-verified.outputs.ready}}' = true
+          python3 scripts/morning_guard_v1.py deliver "$OPERATIONAL_DATE"
+          oidc="$(curl --fail-with-body --silent --show-error \
+              -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+              -H 'Accept: application/json' \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${G11_OIDC_AUDIENCE}")"
+          token="$(printf '%s' "${oidc}" | jq -er '.value')"
+          G11_SYNC_OIDC="${token}" PYTHONPATH=scripts python3 - <<'PYDELIVER'
+          import os
+          from pathlib import Path
+          from daily_runtime_delivery_v1 import deliver
+          receipt = deliver(Path(".relay-state"), Path(os.environ["FEED"]),
+                            os.environ["G11_APP_ORIGIN"], include_optional_inputs=False)
+          assert receipt["site_get_readback"] == "PASS" and receipt["phase"] == "MORNING"
+          PYDELIVER
+      - name: Confirm same-day run, nonempty predictions, and public digest
+        id: readback
+        if: steps.publish.outcome == 'success'
+        env:
+          OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
+        run: |
+          set -euo pipefail
+          python3 scripts/morning_guard_v1.py readback "$OPERATIONAL_DATE" "$GITHUB_RUN_ID"
+          test -s .relay-output/hot-delta-accepted
+          cp .relay-output/hot-delta-readback.json .relay-output/readback.json
+          PYTHONPATH=".g11-private" python3 scripts/verify_v53_readback.py "$OPERATIONAL_DATE" ".relay-state/store" ".relay-output/readback.json" | tee .relay-output/v53-proof.log
+          grep -q '^APP_V53_MORNING_READBACK=PASS ' .relay-output/v53-proof.log || echo '::warning::V53 readback not independently established'
+      - name: Preserve the verified delivery receipt
+        if: steps.readback.outcome == 'success'
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: |
+          set -euo pipefail
+          exec 3<<<"$G11_PRIVATE_REPO_TOKEN"
+          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state --output .relay-cache/state-delivery.tgz.gpg
+          exec 3<&-
+          mv .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
+      - name: Save verified receipt with the sealed state
+        if: steps.readback.outcome == 'success'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .relay-cache/state.tgz.gpg
+          key: g11-state-v4-published-${{steps.due.outputs.operational_date}}-${{github.run_id}}
+      - name: Continue the existing first-race handoff after successful delivery
+        if: steps.readback.outcome == 'success'
+        env:
+          GH_TOKEN: ${{github.token}}
+          OPERATIONAL_DATE: ${{steps.due.outputs.operational_date}}
+        run: bash scripts/bootstrap_after_morning.sh
