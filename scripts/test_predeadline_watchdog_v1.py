@@ -302,6 +302,35 @@ class WatchdogTests(unittest.TestCase):
                 else:
                     post.assert_not_called()
 
+    def test_normal_failure_after_busy_check_only_reconciles_current_day(self):
+        env = {"GITHUB_EVENT_NAME":"workflow_run", "GITHUB_EVENT_PATH":"fixture.json",
+               "GH_TOKEN":"fixture", "GITHUB_REPOSITORY":REPOSITORY, "G11_APP_ORIGIN":"https://example.invalid"}
+        base, _, _ = self.allocation_case()
+        base.update(workflow_id=356761626, name="runtime sync", event="schedule",
+                    display_title="runtime sync", created_at="2026-12-26T21:20:00Z")
+        job = dict(name="runtime", run_id=base["id"], steps=[{"name":"Restore"}], conclusion="failure")
+        for hhmm, changes, expected in [
+                ("06:28", {}, True),
+                ("06:28", dict(event="workflow_dispatch",display_title="LIVE-morning-2026-12-27"), True),
+                ("06:21", {}, False), ("07:35", {}, False),
+                ("06:28", dict(event="workflow_dispatch",display_title="LIVE-dry-run-"), False),
+                ("06:28", dict(created_at="2026-12-25T21:20:00Z"), False),
+                ("06:28", dict(workflow_id=469744266), False),
+                ("06:28", dict(head_branch="test"), False),
+                ("06:28", dict(run_attempt=2), False),
+                ("06:28", dict(conclusion="cancelled"), False),
+                ("06:28", dict(status="in_progress",conclusion=None), False),
+                ("06:28", dict(conclusion="success"), False)]:
+            run = {**base, **changes}
+            now = datetime.fromisoformat("2026-12-27T" + hhmm + ":00+09:00")
+            with self.subTest(hhmm=hhmm,changes=changes), mock.patch.dict("os.environ",env,clear=True),                  mock.patch("predeadline_watchdog_v1.Path.read_text",return_value=json.dumps({"workflow_run":run})),                  mock.patch("predeadline_watchdog_v1._get",side_effect=[run,{"jobs":[job]}]),                  mock.patch("morning_guard_v1.request_morning",return_value="MORNING_ALREADY_PUBLISHED") as guard,                  mock.patch("predeadline_watchdog_v1._post") as post:
+                main(now)
+                if expected:
+                    guard.assert_called_once_with(now,"fixture",env["G11_APP_ORIGIN"],"rescue")
+                else:
+                    guard.assert_not_called()
+                post.assert_not_called()
+
     def test_december_floor_preserves_night_and_ignores_early_morning_allocation(self):
         run, jobs, annotations = self.allocation_case()
         run.update(created_at="2026-12-03T21:17:00Z", event="schedule")

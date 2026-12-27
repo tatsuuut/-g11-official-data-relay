@@ -106,7 +106,23 @@ def recover_runner_event(now: datetime, token: str, repository: str) -> bool:
         if job.get("conclusion") in {"failure", "cancelled"} and not job.get("steps"):
             annotations.extend(_get(f"{base}/check-runs/{job['id']}/annotations", token))
     decision = runner_retry_decision(run, jobs, annotations, now, repository)
-    if decision == "RETRY_ALLOCATION":
+    # The 06:22 check can correctly stand down while normal is still busy.
+    # A later terminal failure must re-check the day even if cron never arrives.
+    # Never turn a rescue failure, dry run or cancelled run into a retry loop.
+    if (decision == "NOT_RUNNER_ALLOCATION_FAILURE" and repository == REPOSITORY
+            and run.get("id") == run_id and run.get("workflow_id") == 356761626
+            and run.get("path") == RUNTIME_PATH and run.get("run_attempt") == 1
+            and event_run.get("run_attempt") == 1
+            and morning_source(run, now.date().isoformat())
+            and any(j.get("name") == "runtime" and j.get("run_id") == run_id
+                    and j.get("conclusion") == "failure" and j.get("steps") for j in jobs)):
+        from morning_guard_v1 import request_morning, window
+        created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(JST)
+        day = now.date().isoformat()
+        if created <= now and window(created, day, "normal") and window(now, day, "rescue"):
+            result = request_morning(now, token, os.environ["G11_APP_ORIGIN"].rstrip("/"), "rescue")
+            decision = "NORMAL_FAILURE_MORNING_GUARD=" + result
+    elif decision == "RETRY_ALLOCATION":
         if morning_source(run, now.date().isoformat()):
             # Reconcile current publication and both lanes. Never replay a
             # failed MORNING identity that may now have a healthy successor.
