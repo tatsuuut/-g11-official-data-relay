@@ -30,6 +30,25 @@ class AdjacentBoatRateTests(unittest.TestCase):
         for bad in ('21100.01','21101.00','21BROKEN','21'):
             self.assertIsNone(fixed.match(self.line.replace('21100.00',bad)))
 
+    def test_adjacent_motor_rate_respects_operational_day_and_fixed_width(self):
+        line = '3 4013試験選手35東京52A1 6.03 45.03 5.03 35.03 13100.00 23 30.03'
+        self.assertEqual(line.encode('cp932')[46:64], b' 13100.00 23 30.03')
+        parse = adapted_schedule(official)
+
+        def read(day, entry):
+            text = fixtures.schedule_text().replace('8月27日', f'12月{day}日')
+            text = text.replace(fixtures.schedule_entry_line(3, 4013), entry, 1)
+            held = []
+            rows = parse(text, date(2026, 12, day), quarantined_races=held)
+            return rows, [r['RACE_KEY'] for r in held]
+
+        rows, held = read(28, line)
+        self.assertEqual((len(rows), held), (12, []))
+        self.assertEqual((rows, held), read(28, line.replace('13100.00', '13 100.00')))
+        for day, entry in ((27, line), (28, line.replace('100.00', '100.01')), (28, ' ' + line)):
+            with self.subTest(day=day, entry=entry):
+                self.assertEqual(read(day, entry)[1], [f'202612{day}-19-01'])
+
     def test_frozen_days_keep_the_original_rule_and_parser_state_is_restored(self):
         regex = official._B_ENTRY_RE
         def parse(text,day,**kwargs):

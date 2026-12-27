@@ -296,6 +296,24 @@ class NightNoBodySavedPlanTests(unittest.TestCase):
         return SimpleNamespace(immutable=immutable, json_file=lambda p: json.loads(p.read_bytes()),
                                digest=hot.hash_bytes, canonical=self.canonical)
 
+    def test_nonstandard_distance_uses_base_only_for_unchanged_night_exclusion(self):
+        _, feed, accepted, _ = self.fixture()
+        prior, current = accepted['races'][0], feed['races'][0]
+        for row in (prior, current):
+            row['exclusion_reason'] = 'NONSTANDARD_DISTANCE'
+            row.pop('abeken_shadow', None)
+        before = copy.deepcopy((feed, accepted))
+        base = 'c' * 64
+        delta = hot.create_delta(feed, accepted, base)
+        versions = {r['RACE_KEY']: r['EXPECTED_RACE_VERSION'] for r in delta['RACES']}
+        formal = accepted['races'][1]
+        self.assertEqual(versions, {prior['key']: base, formal['key']: formal['p3_snapshot_sha256']})
+        self.assertEqual((feed, accepted), before)
+        self.assertIsNone(hot.night_no_body_base_version(prior, current, prior['date_jst'], base))
+        current['exclusion_reason'] = 'BODY_NOT_GENERATED'
+        with self.assertRaisesRegex(RuntimeError, 'HOT_NIGHT_RACE_VERSION'):
+            hot.create_delta(feed, accepted, base)
+
     def test_old_plan_is_preserved_and_only_missing_transport_version_changes(self):
         plan, feed, accepted, checkpoint = self.fixture()
         before = copy.deepcopy((plan, feed, accepted, checkpoint))

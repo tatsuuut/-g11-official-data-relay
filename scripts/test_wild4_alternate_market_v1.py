@@ -45,7 +45,7 @@ class AlternateWorkerTests(unittest.TestCase):
 
     def test_frozen_model_lock_settlement_and_learning_steps_are_byte_identical(self):
         expected = {
-            'Carry previous-day model registry without copying previous predictions': '08b4d4c9cec584c0d4328fd758cf20c2c1e1758613239bfa836cd5cc94689f02',
+            'Carry previous-day model registry without copying previous predictions': 'd89c54c3877c1a8b54fc1dd86bd0c9e28994d30636053338eb183e80e1273952',
             'Bind one model for the operational day': '0aafa72c74beb10949c98a8f77fa14b1c423076b247d3ade529658bcec56fa98',
             'Verify frozen WILD4 inference runtime': '4495877bd12adea8c5d209ed488a85122892ef0858bf8161cda0d4340c6d0202',
             'Lock future races before deadline without any production write': '4c4fa5c0dec49e4fb47d4322bee731ab7ad8c503d659ee778db5abd13bffb4a6',

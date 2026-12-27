@@ -29,6 +29,45 @@ def adjacent_full_rate_pattern(original):
     return fixed
 
 
+# Apply only to new operational dates. Prior morning and NIGHT replay
+# must continue to decode the same saved schedule scope.
+MOTOR_RATE_FROM = date(2026, 12, 28)
+
+
+def _restore_motor_separator(line, pattern, normalize):
+    if '100.00' not in line or pattern.match(normalize(line)):
+        return line
+    try:
+        raw = line.encode('cp932')
+    except UnicodeEncodeError:
+        return line
+    # Byte columns in the official B record. Require exact widths and
+    # re-check all four captured fields before accepting the separator.
+    if len(raw) < 64 or raw[49:55] != b'100.00':
+        return line
+    motor, boat, rate = raw[46:49], raw[55:58], raw[58:64]
+    if not all(re.fullmatch(rb'  [1-9]| [1-9][0-9]|[1-9][0-9]{2}', x) for x in (motor, boat)):
+        return line
+    if not re.fullmatch(rb'(?:  [0-9]| [1-9][0-9])\.[0-9]{2}|100\.00', rate):
+        return line
+    try:
+        left = raw[:49].decode('cp932')
+        right = raw[49:].decode('cp932')
+    except UnicodeError:
+        return line
+    if left + right != line:
+        return line
+    restored = left + ' ' + right
+    m = pattern.match(normalize(restored))
+    fields = tuple(x.strip().decode('ascii') for x in (motor, b'100.00', boat, rate))
+    return restored if m and m.groups()[11:] == fields else line
+
+
+def _prepare_motor_rate(text, pat, normalize):
+    return ''.join(_restore_motor_separator(line, pat, normalize)
+                   for line in text.splitlines(keepends=True))
+
+
 def adapted_schedule(official):
     original = official.parse_schedule_text
 
@@ -40,6 +79,8 @@ def adapted_schedule(official):
             return original(text, target_date, **kwargs)
         previous = official._B_ENTRY_RE
         fixed = adjacent_full_rate_pattern(previous)
+        if target_date >= MOTOR_RATE_FROM:
+            text = _prepare_motor_rate(text, fixed, official._normalize)
         try:
             official._B_ENTRY_RE = fixed
             return original(text, target_date, **kwargs)

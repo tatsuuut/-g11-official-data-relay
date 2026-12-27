@@ -245,6 +245,20 @@ def main():
                 frozen = Path(directory) / "frozen"
                 implementation.restore_source(state, candidate_day, frozen)
                 implementation.verify_runtime(state, candidate_day, frozen)
+                # Inspect only the disposable next-day copy. Never print model
+                # identifiers, paths or exception text on this public runner.
+                verified = 0
+                try:
+                    from g11.wild_pack.v1.pre_race_position_v1 import validate_current
+                    for wid in ("WILD_HEAD", "WILD_SECOND", "WILD_THIRD"):
+                        try:
+                            validate_current(state / "store/g11/wild-pack-models/pre_race", wid)
+                            verified += 1
+                        except Exception:
+                            pass
+                except ImportError:
+                    print("WILD_PRE_RACE_VALIDATOR=UNAVAILABLE")
+                print(f"WILD_PRE_RACE_VERIFIED={verified}/3")
                 value = {"status": "PASS", "test": "NEXT_OPERATIONAL_DAY_AUTHORITY_DRY_RUN",
                          "operational_date_jst": candidate_day,
                          "authority_sha256": authority["authority_sha256"],
