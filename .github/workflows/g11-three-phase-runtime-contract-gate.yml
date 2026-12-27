@@ -641,11 +641,11 @@ jobs:
       - name: Verify UTF-8 NIGHT transport and original published LOCK result join
         run: python3 -m unittest discover -s scripts -p test_night_transport_utf8_v1.py -v
 
-      - name: Checkout private G11 main
+      - name: Checkout the same approved G11 runtime as both MORNING workers
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
-          ref: main
+          ref: g11-daily-runtime-approved
           token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           persist-credentials: false
           path: .g11-private

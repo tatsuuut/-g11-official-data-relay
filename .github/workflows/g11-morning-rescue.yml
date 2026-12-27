@@ -111,6 +111,20 @@ jobs:
           curl -fsS --max-time 25 -H "Authorization: Bearer $token" "$G11_APP_ORIGIN/api/g11-morning-auth" |
             jq -e --arg id "$GITHUB_RUN_ID" '.run_id==$id and .status=="IDENTITY_VERIFIED" and .site_write==false'
           echo RESCUE_SIGNED_IDENTITY_PASS
+      - name: Read live day status and both workflow histories without dispatch
+        if: steps.due.outputs.phase == 'dry-run'
+        env:
+          GH_TOKEN: ${{github.token}}
+        run: |
+          PYTHONPATH=scripts python3 - <<'PYPROBE'
+          import os
+          import morning_guard_v1 as guard
+          today = guard.now_jst().date().isoformat()
+          print("MORNING_SITE_CHECK", today, guard.status(guard.ORIGIN, today))
+          client = guard.Client(os.environ["GH_TOKEN"])
+          result = guard.runs(client, today, guard.RESCUE)
+          print("MORNING_HISTORY_READ=PASS", "BUSY" if result is None else "IDLE")
+          PYPROBE
       - name: Prepare optional standard gzip acceleration
         run: python3 -S scripts/encrypt_runtime_state_v1.py --prepare-gzip
       - name: Restore only encrypted runtime state
@@ -407,7 +421,20 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v test_morning_guard_v1 test_predeadline_watchdog_v1
-          python3 -m unittest -v g11.canonical.test_official_pipeline.CanonicalOfficialPipelineTests.test_single_production_caller_persists_morning_then_predeadline
+          python3 -m unittest -v test_morning_race_isolation_v1
+          # Only this historical offline fixture needs its own race clock.
+          # Keep the explicit 08:26 clock for the second PREDEADLINE call too.
+          python3 - <<'PYFIXTURE'
+          from functools import partial
+          from unittest.mock import patch
+          from datetime import datetime
+          from g11.canonical import test_official_pipeline as t
+          at = datetime.fromisoformat("2026-08-26T08:26:00+09:00")
+          client = partial(t.G11.OfficialHttpClient, clock=lambda: at)
+          with patch.object(t.G11, "OfficialHttpClient", client):
+              t.CanonicalOfficialPipelineTests("test_single_production_caller_persists_morning_then_predeadline").debug()
+          print("MORNING_REPLAY_AND_PREDEADLINE_REUSE=PASS")
+          PYFIXTURE
           python3 -m unittest -v g11.growth_p3.v1_1.test_morning_materials_relay_v1.MaterialRealCurrentConnectionTests.test_adapter_through_real_current_applies_two_bound_comments_and_reuses_locks
           python3 scripts/daily_runtime_bootstrap_v1.py candidate-dry-run \
             --state-root .relay-state --source-root .g11-private \
