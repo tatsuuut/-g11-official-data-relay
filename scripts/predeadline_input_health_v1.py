@@ -372,6 +372,66 @@ def summarize(artifact, day, acquisition, *, now=None):
             'prediction_boundary_changed': False, 'prediction_generated': False}
 
 
+def _bind_published_result(root, feed, result):
+    """A second capture can share the same run ID. Require its exact saved checkpoint."""
+    try:
+        if (feed['stage'] == 'PREDEADLINE' and str(feed['source']['run_id']) == os.environ['GITHUB_RUN_ID']
+                and result['CRITICAL'] == json.loads((root / '.relay-state/relay-state.json').read_bytes())['CRITICAL']):
+            return result
+    except (OSError, KeyError, TypeError, ValueError, RecursionError):
+        pass
+    # Keep the prior diagnostic even if the extra timing proof is unavailable.
+    return {**result, 'CRITICAL': None}
+
+
+def _current_pairs(result, day):
+    """Bind both official sources to this capture, even on a warm continuation."""
+    try:
+        run = os.environ.get('GITHUB_RUN_ID', '')
+        critical = result['CRITICAL']
+        sources = result['ACQUISITION']['ACQUIRED']
+        timely = critical['SOURCE_CAPTURED_BEFORE_DEADLINE']
+        stamp = datetime.fromisoformat(critical['CRITICAL_CAPTURE_AT'])
+        if (result['PHASE'] != 'PREDEADLINE' or result['OPERATIONAL_DATE_JST'] != day
+                or critical['SCHEMA'] != 'G11_PREDEADLINE_CRITICAL_CHECKPOINT_V1'
+                or critical['OPERATIONAL_DATE'] != day or not re.fullmatch('[1-9][0-9]*', run)
+                or critical['LAST_CRITICAL_RUN_ID'] != run or critical['CRITICAL_CHECKPOINT_STATUS'] != 'PASS'
+                or type(critical['POST_DEADLINE_GENERATION']) is not int or critical['POST_DEADLINE_GENERATION'] != 0
+                or stamp.utcoffset() != timedelta(hours=9) or stamp.date().isoformat() != day
+                or type(critical['LAST_TIMELY_SOURCE_COUNT']) is not int
+                or any(not isinstance(seq, list) or not all(isinstance(x, str) for x in seq)
+                       or len(seq) != len(set(seq)) for seq in (sources, timely))
+                or critical['LAST_TIMELY_SOURCE_COUNT'] != len(timely)):
+            return {}
+        # The checkpoint can include an additional venue feed. It cannot
+        # substitute for either saved official input.
+        shared = set(sources).intersection(timely)
+        return {s[len('beforeinfo-'):]: stamp for s in shared if s.startswith('beforeinfo-')
+                and 'odds3t-' + s[len('beforeinfo-'):] in shared}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {}
+
+
+def _pair_timing(record, row, stamp, waiting):
+    """Checkpoint time is a later observation, never the time of a failed LOCK."""
+    try:
+        deadline = datetime.fromisoformat(row['deadline_jst'])
+        ready = max(datetime.fromisoformat(record[k + '_captured_at_jst']) for k in ('before', 'odds'))
+        if (deadline.utcoffset() != timedelta(hours=9) or deadline.date() != stamp.date()
+                or ready >= deadline or ready > stamp):
+            return
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return
+    record.update(deadline_jst=deadline.isoformat(), pair_ready_remaining_seconds=(deadline - ready).total_seconds(),
+                  critical_recorded_at_jst=stamp.isoformat(), critical_remaining_seconds=(deadline - stamp).total_seconds())
+    if (stamp < deadline or record['canonical_reforecast_saved'] or record['reported_reason'] is not None
+            or not isinstance(waiting, list) or not all(isinstance(item, dict) for item in waiting)):
+        return
+    matches = [item for item in waiting if item.get('RACE_KEY') == row['key']]
+    if len(matches) == 1 and matches[0].get('MISSING') == ['PREDICTION_WINDOW_CLOSED']:
+        record['reported_reason'] = 'PREDICTION_WINDOW_CLOSED'
+
+
 def p3_input_holds(artifact, day, rows, result, verify_context):
     """Read saved input pairs for missing P3 LOCKs. Never invoke a predictor."""
     pre = artifact.root / 'snapshots' / 'predeadline'
@@ -383,7 +443,12 @@ def p3_input_holds(artifact, day, rows, result, verify_context):
         reasons[key] = 'P3_LIVE_DEADLINE_EXPIRED'
     for item in live.get('SKIPPED_TRUE_AI_LIVE', []):
         reasons[item['RACE_ID']] = _safe_code(item.get('ERROR_REASON'))
+    pairs = _current_pairs(result, day)
     count, evidence = 0, []
+    # Keep the existing daily count and verification cap. Prefer new evidence
+    # to repeated details from older passes when the cap is reached.
+    if pairs:
+        rows = sorted(rows, key=lambda r: r['key'] not in pairs)
     for row in rows:
         key = row['key']
         if (not KEY.fullmatch(key) or key[:8] != day.replace('-', '') or row.get('formal_status') != 'FORMAL'
@@ -406,6 +471,8 @@ def p3_input_holds(artifact, day, rows, result, verify_context):
                 record[label + '_captured_at_jst'] = at.isoformat()
             verify_context(before, odds, key)
             record['input_gate'] = 'PASS'
+            if key in pairs:
+                _pair_timing(record, row, pairs[key], result.get('PREDICTION', {}).get('WAITING'))
         except (ValueError, KeyError, OSError, RuntimeError, TypeError) as exc:
             record['input_gate'] = _safe_code(str(exc))
         evidence.append(record)
@@ -421,6 +488,7 @@ def report_p3_after_delivery(root, feed):
         day = feed['operational_date_jst']
         if result['OPERATIONAL_DATE_JST'] != day:
             raise ValueError('HEALTH_DAILY_RESULT_BINDING')
+        result = _bind_published_result(root, feed, result)
         audit = p3_input_holds(OfficialArtifactStore(root / '.relay-state/store'), day, feed['races'],
                                result, FORMAL_GATE.build_canonical_official_predeadline_context)
         print('G11_P3_INPUT_PAIR_WITHOUT_LIVE=' + json.dumps(audit, sort_keys=True), flush=True)

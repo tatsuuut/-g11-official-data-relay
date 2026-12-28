@@ -469,5 +469,164 @@ class HealthTests(unittest.TestCase):
         report.assert_not_called()
 
 
+class CurrentPairTimingTests(unittest.TestCase):
+    """Saved synthetic timestamps only. No collector, predictor or network."""
+    day = '2026-12-29'
+    key = '20261229-16-01'
+    run_id = '12345'
+    closed = 'PREDICTION_WINDOW_CLOSED'
+    fields = {'deadline_jst', 'pair_ready_remaining_seconds',
+              'critical_recorded_at_jst', 'critical_remaining_seconds'}
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict('os.environ', {'GITHUB_RUN_ID': self.run_id}))
+        self.pre = root / 'snapshots/predeadline'
+        self.pre.mkdir(parents=True)
+        self.artifact = Artifact(root)
+        self.times = {'beforeinfo': self.day+'T10:39:22+09:00', 'odds3t': self.day+'T10:39:52+09:00'}
+
+        def snapshot(stage, name):
+            self.assertEqual(stage, 'predeadline')
+            at = self.times[name.split('-', 1)[0]]
+            return {'SNAPSHOT': {'PAYLOAD': {'CAPTURED_AT_JST': at}}}
+
+        self.artifact.load_verified_snapshot = snapshot
+        self.validate = Mock()
+        self.row = self.saved(self.key)
+        self.ids = ['beforeinfo-'+self.key, 'odds3t-'+self.key]
+        self.waiting = {'RACE_KEY': self.key, 'MISSING': [self.closed]}
+        self.result = {
+            'PHASE': 'PREDEADLINE', 'OPERATIONAL_DATE_JST': self.day,
+            'ACQUISITION': {'ACQUIRED': self.ids.copy()},
+            'PREDICTION': {'WAITING': [self.waiting]},
+            'CRITICAL': {'SCHEMA': 'G11_PREDEADLINE_CRITICAL_CHECKPOINT_V1',
+                         'OPERATIONAL_DATE': self.day, 'LAST_CRITICAL_RUN_ID': self.run_id,
+                         'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'POST_DEADLINE_GENERATION': 0,
+                         'CRITICAL_CAPTURE_AT': self.day+'T10:43:16+09:00',
+                         'LAST_TIMELY_SOURCE_COUNT': 2, 'SOURCE_CAPTURED_BEFORE_DEADLINE': self.ids.copy()}}
+
+    def saved(self, key):
+        for kind in self.times:
+            (self.pre / f'{kind}-{key}.json').touch()
+        return dict(key=key, formal_status='FORMAL', predeadline=None,
+                    deadline_jst=self.day+'T10:43:00+09:00')
+
+    def record(self, result=None):
+        report = health.p3_input_holds(self.artifact, self.day, [self.row],
+            self.result if result is None else result, self.validate)
+        self.assertEqual(report['race_count'], 1)
+        return report['races'][0]
+
+    def unbound(self, result=None):
+        record = self.record(result)
+        self.assertFalse(self.fields.intersection(record))
+        self.assertIsNone(record['reported_reason'])
+
+    def test_current_pair_timing_uses_later_source_and_preserves_saved_inputs(self):
+        extra = 'beforeinfo-20261229-02-01'
+        self.result['ACQUISITION']['ACQUIRED'].append(extra)
+        critical = self.result['CRITICAL']
+        critical['SOURCE_CAPTURED_BEFORE_DEADLINE'].append(extra)
+        critical['SOURCE_CAPTURED_BEFORE_DEADLINE'].append('venue-market-20261229-24-01')
+        critical['LAST_TIMELY_SOURCE_COUNT'] = 4
+        self.result['PREDICTION']['WAITING'].append(dict(self.waiting, RACE_KEY='20261229-02-01'))
+        original = deepcopy(self.result)
+        files = {p.name: p.read_bytes() for p in self.pre.iterdir()}
+        record = self.record()
+        self.assertEqual(record['deadline_jst'], self.row['deadline_jst'])
+        self.assertEqual(record['pair_ready_remaining_seconds'], 188)
+        self.assertEqual(record['critical_recorded_at_jst'], critical['CRITICAL_CAPTURE_AT'])
+        self.assertEqual(record['critical_remaining_seconds'], -16)
+        self.assertEqual(record['reported_reason'], self.closed)
+        self.assertEqual(self.result, original)
+        self.assertEqual(files, {p.name: p.read_bytes() for p in self.pre.iterdir()})
+        self.times['beforeinfo'] = self.day+'T10:40:00+09:00'
+        self.assertEqual(self.record()['pair_ready_remaining_seconds'], 180)
+        critical['CRITICAL_CAPTURE_AT'] = self.row['deadline_jst']
+        self.assertEqual(self.record()['reported_reason'], self.closed)
+        critical['CRITICAL_CAPTURE_AT'] = self.day+'T10:42:59+09:00'
+        self.assertIsNone(self.record()['reported_reason'])
+
+    def test_unbound_checkpoint_or_mixed_acquisition_cannot_explain_a_prior_pair(self):
+        with patch.dict('os.environ', {'GITHUB_RUN_ID': ''}):
+            self.unbound()
+        for key, value in [('PHASE','NIGHT'), ('OPERATIONAL_DATE_JST','2026-12-28')]:
+            self.unbound({**self.result, key: value})
+        for key, value in [('SCHEMA','OTHER'), ('OPERATIONAL_DATE','2026-12-28'),
+                           ('LAST_CRITICAL_RUN_ID','12346'), ('CRITICAL_CHECKPOINT_STATUS','FAIL'),
+                           ('POST_DEADLINE_GENERATION',1), ('LAST_TIMELY_SOURCE_COUNT',1),
+                           ('POST_DEADLINE_GENERATION',False), ('LAST_TIMELY_SOURCE_COUNT',2.0),
+                           ('CRITICAL_CAPTURE_AT','2026-12-29T10:39:51+09:00'),
+                           ('CRITICAL_CAPTURE_AT','invalid'),
+                           ('CRITICAL_CAPTURE_AT','2026-12-29T10:43:16+00:00')]:
+            with self.subTest(key=key):
+                self.unbound(dict(self.result, CRITICAL={**self.result['CRITICAL'], key:value}))
+        for section, field in [('ACQUISITION','ACQUIRED'), ('CRITICAL','SOURCE_CAPTURED_BEFORE_DEADLINE')]:
+            for ids in [self.ids[:1], self.ids[1:], self.ids+[self.ids[0]], self.ids+[self.ids[1]]]:
+                candidate = deepcopy(self.result)
+                candidate[section][field] = ids
+                if section == 'CRITICAL':
+                    candidate[section]['LAST_TIMELY_SOURCE_COUNT'] = len(ids)
+                with self.subTest(section=section, ids=ids):
+                    self.unbound(candidate)
+        with patch.dict(self.row, {'deadline_jst':'2026-12-28T10:43:00+09:00'}):
+            self.unbound()
+        with patch.dict(self.times, {'odds3t':self.row['deadline_jst']}):
+            self.unbound()
+        self.validate.side_effect = ValueError('REJECTED_INPUT')
+        self.unbound()
+
+    def test_waiting_evidence_is_exact_and_never_overrides_a_recorded_reason(self):
+        for waiting in [[], [self.waiting, self.waiting], [dict(self.waiting, MISSING=['ODDS3T'])],
+                        [dict(self.waiting, MISSING=[self.closed, 'BEFOREINFO'])],
+                        [self.waiting, dict(self.waiting, MISSING=['ODDS3T'])]]:
+            candidate = dict(self.result, PREDICTION={'WAITING': waiting})
+            record = self.record(candidate)
+            self.assertIsNone(record['reported_reason'])
+            self.assertEqual(record['critical_remaining_seconds'], -16)
+        failed = {'RACE_KEY': self.key, 'REASON': 'P12_EXHIBITION_START'}
+        with patch.dict(self.result['PREDICTION'], {'FAILED': [failed]}):
+            self.assertEqual(self.record()['reported_reason'], failed['REASON'])
+        (self.pre / f'predeadline-prediction-{self.key}.json').touch()
+        self.assertIsNone(self.record()['reported_reason'])
+        self.result['P3_LIVE'] = {'SKIPPED_DEADLINE': [self.key]}
+        self.assertEqual(self.record()['reported_reason'], 'P3_LIVE_DEADLINE_EXPIRED')
+
+    def test_current_pair_remains_visible_after_twenty_four_earlier_holds(self):
+        rows = [self.saved(f'20261229-{venue:02d}-{race:02d}')
+                for venue in (1, 2) for race in range(1, 13)] + [self.row]
+        original = deepcopy(rows)
+        report = health.p3_input_holds(self.artifact, self.day, rows, self.result, self.validate)
+        self.assertEqual(rows, original)
+        self.assertEqual((report['race_count'], len(report['races']), report['omitted']), (25, 24, 1))
+        self.assertEqual(self.validate.call_count, 24)
+        current, = [r for r in report['races'] if r['race_key'] == self.key]
+        self.assertEqual(current['reported_reason'], self.closed)
+        self.assertEqual(sum('deadline_jst' in r for r in report['races']), 1)
+
+    def test_same_run_warm_mismatch_preserves_only_original_evidence(self):
+        root = self.artifact.root
+        state = root / '.relay-state/relay-state.json'
+        state.parent.mkdir()
+        feed = {'stage': 'PREDEADLINE', 'source': {'run_id': int(self.run_id)}}
+        def check():
+            return self.record(health._bind_published_result(root, feed, self.result))
+        self.assertIsNone(check()['reported_reason'])
+        state.write_text(json.dumps({'CRITICAL': self.result['CRITICAL']}))
+        self.assertEqual(check()['reported_reason'], self.closed)
+        with patch.dict(feed, {'source': {'run_id': 12}}):
+            self.assertIsNone(check()['reported_reason'])
+        state.write_text(json.dumps({'CRITICAL': dict(self.result['CRITICAL'],
+            CRITICAL_CAPTURE_AT=self.day+'T10:45:01+09:00')}))
+        self.assertIsNone(check()['reported_reason'])
+        self.result['P3_LIVE'] = {'SKIPPED_DEADLINE': [self.key]}
+        state.write_text('partial')
+        record = check()
+        self.assertEqual(record['reported_reason'], 'P3_LIVE_DEADLINE_EXPIRED')
+        self.assertEqual(record['input_gate'], 'PASS')
+        self.assertFalse(self.fields.intersection(record))
+
+
 if __name__ == '__main__': unittest.main()
 
