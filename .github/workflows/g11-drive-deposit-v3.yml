@@ -35,9 +35,9 @@ jobs:
           github.event_name == 'schedule' ||
           (github.event_name == 'push' &&
            github.actor_id == '320783670' && github.run_attempt == 1 &&
-           github.event.before == '6fa97010e7de0348f20eb0212cb3445e55362f66' &&
+           github.event.before == '4fd205f242fab1c333cf8799303c817b4ba5f2b7' &&
            github.event.after == github.sha &&
-           github.event.head_commit.message == 'Bind the DAY recovery to the verified December 28 morning run') ||
+           github.event.head_commit.message == 'Read the authenticated source job log through the Actions log endpoint') ||
           (github.event_name == 'workflow_run' &&
            (github.event.workflow_run.workflow_id == 356761626 ||
             (github.event.workflow_run.workflow_id == 469744266 &&
@@ -886,10 +886,13 @@ jobs:
           cat > "$RUNNER_TEMP/chooser.py" <<'G11PY'
           """Read-only GitHub discovery. No cache lookups or writes."""
           import datetime as dt
+          import http.client
           import json
+          import os
           import re
           import subprocess
           import time
+          from urllib.parse import urlsplit
 
           import rescue
 
@@ -915,9 +918,48 @@ jobs:
           }
 
 
+          def _job_log(path):
+              # Only the API origin receives the read-only job token. Never log a signed URL.
+              _require(re.fullmatch(re.escape(ACTIONS)+r'jobs/[1-9][0-9]*/logs',path),'JOB_PATH')
+              host='api.github.com'
+              target='/'+path
+              for step in range(3):
+                  headers={'User-Agent':'g11-drive-deposit','Accept-Encoding':'identity'}
+                  if not step:
+                      headers['Authorization']='Bearer '+os.environ['GH_TOKEN']
+                      headers['Accept']='application/vnd.github+json'
+                  conn=http.client.HTTPSConnection(host,timeout=75)
+                  try:
+                      conn.request('GET',target,headers=headers)
+                      resp=conn.getresponse()
+                      if step and resp.status==200:
+                          limit=64<<20
+                          raw=resp.read(limit+1)
+                          _require(0<len(raw)<=limit and resp.length in (None,0),'LOG_SIZE')
+                          return raw.decode('utf-8')
+                      if resp.status not in (302,307):
+                          print('G11_LOG_READ_HOLD',step,resp.status,flush=True)
+                          raise RuntimeError('LOG_READ')
+                      url=resp.getheader('Location','')
+                      _require(0<len(url)<16384 and url.isascii() and url.isprintable()
+                               and not any(c in url for c in ' #\\'),'LOG_REDIRECT')
+                      u=urlsplit(url)
+                      if not (u.scheme=='https' and u.netloc==u.hostname and u.path.startswith('/')
+                              and re.fullmatch(r'[a-z0-9-]+\.(?:blob\.core\.windows\.net|actions\.githubusercontent\.com)',u.netloc)):
+                          print('G11_LOG_TARGET_HOLD',step,flush=True)
+                          raise RuntimeError('LOG_REDIRECT')
+                      host=u.netloc
+                      target=u.path+('?'+u.query if u.query else '')
+                  finally:
+                      conn.close()
+              raise RuntimeError('LOG_REDIRECT_COUNT')
+
+
           def _gh(path):
+              if path.endswith('/logs'):
+                  return _job_log(path)
               # Fixed diagnostic codes only. No response, redirect or stderr in logs.
-              kind=('LOG' if path.endswith('/logs') else 'JOBS' if '/jobs?' in path
+              kind=('JOBS' if '/jobs?' in path
                     else 'TREE' if '/git/trees/' in path else 'LIST' if '/workflows/' in path else 'RUN')
               for attempt in range(2):
                   res=subprocess.run(['gh','api','--hostname','github.com',path],
@@ -1114,7 +1156,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '36442cabf8827727d1d5e62feeba212f0985be9b2e9bfa422f1974aac25e8661  chooser.py' | sha256sum -c --status
+          echo '7d50147f394dea079d30bd74917a8b6edf64a9cdcee82e1811c3bd8c709b062b  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1352,7 +1394,7 @@ jobs:
           6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
           7028271b7e56629f236dee3b6ef733ae50c0d9bcb122e2d1baeed05f37f44508  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          36442cabf8827727d1d5e62feeba212f0985be9b2e9bfa422f1974aac25e8661  chooser.py
+          7d50147f394dea079d30bd74917a8b6edf64a9cdcee82e1811c3bd8c709b062b  chooser.py
           bf642b87967e7fa57b905bcfa7dcf7708c01168d11bf0badc82e8e7878bf4b6e  backup.py
           G11SUM
           )
