@@ -3,7 +3,7 @@ run-name: G11 Drive ${{ github.event_name == 'workflow_dispatch' && 'isolated te
 on:
   push:
     branches: [main]
-    paths: [ops/morning-start.txt, ops/morning-wake.txt]
+    paths: [ops/morning-start.txt, ops/morning-wake.txt, .github/workflows/g11-drive-deposit-v3.yml]
   workflow_dispatch:
   workflow_run:
     workflows: ["runtime sync", "G11 morning rescue", "G11 PREDEADLINE critical watchdog", "runtime completion dispatch"]
@@ -167,7 +167,6 @@ jobs:
               until = dt.datetime.combine(day,dt.time(8) if normal else dt.time(7,35),JST)
               if when<start or now>=until:
                   return None
-              # Git object identity for the exact YYYY-MM-DD + LF. Require a plain file.
               marker = hashlib.sha1(('blob 11\0'+day.isoformat()+'\n').encode()).hexdigest()
               need(f['sha']==marker)
               reviewed(sha,{f['filename']:marker,WAKE:'87e3e068bd158bf9400ff38cec03453849edd13a'},query)
@@ -182,7 +181,6 @@ jobs:
               need(created<=now)
               if created.date() not in (day,day+ONE):
                   return False
-              # The source workflow assigns yesterday to pre-02:00 undated dispatches.
               if r['event']=='workflow_dispatch':
                   title = r['display_title']
                   return title=='LIVE-night-'+day.isoformat() or (
@@ -194,7 +192,6 @@ jobs:
 
 
           def wait_active(day,until,query,clock,sleep):
-              # A clock may fire immediately after requesting NIGHT. Poll only a real first attempt.
               for status in ACTIVE:
                   if clock()>=until:
                       return False
@@ -238,6 +235,20 @@ jobs:
               now = clock()
               need(received<=now)
               if name=='push':
+                  if event['head_commit']['message']=='[g11-drive-once] Verify Dec 28 published DAY 52219657298':
+                      h=event['head_commit']
+                      need(event['sender']['id']==OWNER and env['GITHUB_ACTOR_ID']==str(OWNER)
+                           and event['ref']==MAIN and event['forced'] is event['deleted'] is event['created'] is False)
+                      need(pin(event['after'])==env['GITHUB_SHA']==h['id'])
+                      obj=query('commits/'+event['after'])
+                      parent,=obj['parents']
+                      changed,=obj['files']
+                      need(changed['filename']=='.github/workflows/g11-drive-deposit-v3.yml' and changed['status']=='modified')
+                      need(parent['sha']==event['before'] and obj['sha']==h['id'] and obj['commit']['message']==h['message'])
+                      need(stamp(h['timestamp'])==stamp(obj['commit']['committer']['date'])<=received)
+                      if '2026-12-28'==stamp(h['timestamp']).date().isoformat()==now.date().isoformat() and 12<=now.hour<22:
+                          return '2026-12-28','once'
+                      return None
                   key = 'push'
                   slot = push(event,env,query,received,now)
               else:
@@ -270,7 +281,7 @@ jobs:
                   raise SystemExit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '50af4caff75e558fe9b8ce2b56312b7d7b23e8776ab77753493eaa558e8b8bcf  clock_gate.py' | sha256sum -c --status
+          echo '6a0e6b6905dc9d5c0584c622767a044bb020317fe26ce304c9f51499a3378cad  clock_gate.py' | sha256sum -c --status
       - id: route
         env:
           GH_TOKEN: ${{ github.token }}
@@ -288,7 +299,7 @@ jobs:
         (github.event_name == 'workflow_dispatch' && github.actor_id == '320783670') ||
         (vars.G11_DRIVE_ENABLED == '1' && (
           (needs.clock.result == 'success' && needs.clock.outputs.day != '' &&
-           (needs.clock.outputs.kind == 'push' || needs.clock.outputs.kind == 'dispatch')) ||
+           (needs.clock.outputs.kind == 'push' || needs.clock.outputs.kind == 'dispatch' || needs.clock.outputs.kind == 'once')) ||
           github.event_name == 'schedule' ||
           (github.event_name == 'workflow_run' &&
            (github.event.workflow_run.workflow_id == 356761626 ||
@@ -547,8 +558,6 @@ jobs:
 
 
           def _rescue_receipt(row, result, day):
-              # The delayed adapter does not emit the official completion ledger.
-              # Bind its protected results and stored-source readback to this run.
               need(set(row)=={'schema','status','operational_date_jst','results','pending',
                   'audit_sha256','checkpoint_sha256','site_get_readback','site_payload_sha256',
                   'protected_unchanged'})
@@ -568,7 +577,6 @@ jobs:
 
 
           def _events(log, extra=()):
-              # Match timestamped output, not the runner's indented echo commands.
               result = []
               for line in log.split('\n'):
                   ts, sep, msg = line.rstrip('\r').partition(' ')
@@ -586,10 +594,6 @@ jobs:
 
 
           def _actual(run, job, log, d, commit, final, events, delayed=False):
-              # The deployed delivery adapter sets hot-delta-accepted. The following
-              # readback step compares both hashes internally, prints PASS and exits
-              # before the legacy four SHA lines. Require the same-job daily receipt
-              # and verify its canonical digest. A PASS marker alone never suffices.
               day = d.isoformat()
               need(pin(commit,40))
               for obj in (run,job):
@@ -689,7 +693,7 @@ jobs:
                   raise ValueError('BACKUP_HOLD') from None
           G11PY
           cd "$RUNNER_TEMP"
-          echo '11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py' | sha256sum -c --status
+          echo '144b26e2e9294a2d786aa0b27bfc34208f9be8c7ab12a21c683532da1eeefe07  selection.py' | sha256sum -c --status
       - name: Prepare sender.py
         shell: bash
         run: |
@@ -767,7 +771,6 @@ jobs:
                   resp = client.getresponse()
                   location = resp.getheader('Location')
                   _require(not location or (host == _POST and resp.status == 302), 'NO_REDIRECT')
-                  # PUT response bytes are not used as proof. The receiver checks Drive itself.
                   body = b''
                   if host != _PUT and resp.status == 200:
                       body = resp.read(_MAX_RESPONSE + 1)
@@ -839,7 +842,6 @@ jobs:
                                               f'bytes {start}-{end - 1}/{size}')
               except (OSError, http.client.HTTPException):
                   code = 0
-              # A lost acknowledgement is not permission to start a new upload.
               if code == 0 or 500 <= code <= 599:
                   return _resume(url, size, start, end)
               return _position(code, span, size, start, end)
@@ -852,7 +854,6 @@ jobs:
 
 
           def _initial_stamp(st, test):
-              # Report actual ciphertext once, before reads and any upload reservation.
               original = _stamp(st)
               size = original[2]
               _require(not test or size <= 64 << 20, 'TEST_SIZE')
@@ -919,8 +920,6 @@ jobs:
                   _require(state in ('upload', 'verify', 'done'), 'BEGIN_STATE')
                   if state == 'upload':
                       _require(pos < size, 'START')
-                      # The same session URL can be returned after a runner interruption.
-                      # Only Drive can certify which bytes are already in this session.
                       pos = _resume(response['url'], size, pos, size)
                       stalled = False
                       while pos < size:
@@ -930,11 +929,9 @@ jobs:
                           stalled = next_pos == pos
                           pos = next_pos
                       pos = 0
+                  if info['tier']=='DAY':print('G11_CHECK_BEGIN',pos,size,flush=True)
                   if state != 'done':
                       _require(pos == size or pos % _BLOCK == 0, 'CHECK_ALIGNMENT')
-                      # Receiver permits 128 authenticated requests in a rolling 370 s.
-                      # Keep room for status, begin, finish and nearby searches. Measure
-                      # from responses so a slow block read does not shorten this window.
                       recent = deque(maxlen=100)
                       while pos < size:
                           if len(recent) == recent.maxlen:
@@ -948,6 +945,8 @@ jobs:
                           recent.append(time.monotonic())
                           pos = min(size, pos + len(batch) * _BLOCK)
                           _require(_offset(checked, size) == pos, 'CHECK_OFFSET')
+                          if info['tier']=='DAY' and (pos%(256<<20)==0 or pos==size):
+                              print('G11_CHECKED_BYTES',pos,size,flush=True)
                       stable()
                       response = rpc(dict(op='finish', m=m))
                   stable()
@@ -967,7 +966,7 @@ jobs:
               raise _Hold('TRANSFER_HOLD')
           G11PY
           cd "$RUNNER_TEMP"
-          echo '88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py' | sha256sum -c --status
+          echo '2319a9d69cc30087a866cb94fa7c6f07224948b9802796835de6356910254504  sender.py' | sha256sum -c --status
       - name: Prepare inventory.py
         shell: bash
         run: |
@@ -975,7 +974,6 @@ jobs:
           umask 077
           test -z "${RUNNER_DEBUG:-}"
           cat > "$RUNNER_TEMP/inventory.py" <<'G11PY'
-          # Read-only cache inventory for the approved relay only.
           import datetime as dt, json, re, os, http.client
           VERSION = '46ce5f7f79155d6ce67c125fbde42747e8302a1ee4bc9609b08cf3bcb98402b8'
           PAYLOAD = '.relay-cache/state.tgz.gpg'
@@ -1006,8 +1004,6 @@ jobs:
               if page['total_count']==0 and rows==[]:
                   print('G11_FINAL_UNAVAILABLE',info['tier'],info['day'],'source_run',info['run'])
               need(0<len(rows)==page['total_count']<=100 and len({r['id'] for r in rows})==len(rows),'inventory')
-              # The relay writes a pre-publication checkpoint under the same prefix.
-              # It is never an alternative to the final, receipt-bearing state.
               exact=[r for r in rows if r['key']==key]
               interim=[r for r in rows if r['key']==key+'-1-checkpoint']
               need(len(exact)==1 and len(interim)<=1 and len(rows)==1+len(interim),'ambiguity')
@@ -1023,7 +1019,7 @@ jobs:
               return {k:r[k] for k in ('id','ref','key','version','size_in_bytes','created_at')}
           G11PY
           cd "$RUNNER_TEMP"
-          echo '7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py' | sha256sum -c --status
+          echo '903363dc12fcc1e4d94f62eb50828858dc686249bb90ef6d25b4bdeffbc09c47  inventory.py' | sha256sum -c --status
       - name: Prepare rescue.py
         shell: bash
         run: |
@@ -1058,7 +1054,6 @@ jobs:
               'Save verified receipt with the sealed state',
           )
           VERIFIED = 'G11_RESCUE_VERIFIED '
-          # Only the independent source needs these additional pins. No executable source is downloaded.
           PINS = {
               PATH: '4a73af4aa884c487d1045f96c2c338aa7011e6e6',
               'scripts/morning_guard_v1.py': '3fdc4056a0a5ef6d3040c4cf9302017912428177',
@@ -1072,7 +1067,6 @@ jobs:
 
 
           def trial_source(when, *, independent=False):
-              # The verified source may predate the receiver's 06:00 opening.
               here = when.astimezone(JST)
               first = dt.time(2, 17 if independent else 15)
               return here.date().isoformat() == TRIAL and first <= here.time() < dt.time(12)
@@ -1108,7 +1102,6 @@ jobs:
 
 
           def candidate(run, jobs, now):
-              # An admitted run can still skip the worker because another publication won.
               try:
                   need(possible(run,now) and len(jobs)==2)
                   admit, = [j for j in jobs if j['name']=='admit']
@@ -1130,12 +1123,10 @@ jobs:
 
 
           def proof(run, job, log):
-              # Called only for the one job validated by candidate(), after pin verification.
               try:
                   need(isinstance(log,str) and 0 < len(log) <= 64*1024*1024)
                   steps = _steps(job,STEPS)
                   key = f'g11-state-v4-published-{TRIAL}-{run["id"]}'
-                  # Checkpoint, signed-in site receipt, independent GET, final sealed save.
                   events = _events(log, extra=(VERIFIED,))
                   need(len(events)==4)
                   last = stamp(job['started_at'])
@@ -1164,7 +1155,7 @@ jobs:
                   raise ValueError('RESCUE_PROOF_HOLD') from None
           G11PY
           cd "$RUNNER_TEMP"
-          echo '8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py' | sha256sum -c --status
+          echo '9464c6f7dfc86abeebdc0a2b8d281958b86394c9d165d6743adb8eb6faf7c559  rescue.py' | sha256sum -c --status
       - name: Prepare chooser.py
         shell: bash
         run: |
@@ -1191,7 +1182,6 @@ jobs:
           ACTIONS = BASE+'actions/'
           FIRST = dt.date(2026,12,26)
           WORKFLOW = 356761626
-          # Reviewed public relay blobs with 02:15 JST MORNING.
           BLOBS = {
               'scripts/morning_start_v1.py': '74df50761501f27bbb1e1009a82d6864830ab259',
               '.github/workflows/g11-free-runner.yml': '2bc8904525f480c0640b0eff1bbf6e6fb9b51620',
@@ -1207,7 +1197,6 @@ jobs:
 
 
           def _job_log(path):
-              # Only the API origin receives the read-only job token. Never log a signed URL.
               _require(re.fullmatch(re.escape(ACTIONS)+r'jobs/[1-9][0-9]*/logs',path),'JOB_PATH')
               host='api.github.com'
               target='/'+path
@@ -1246,7 +1235,6 @@ jobs:
           def _gh(path):
               if path.endswith('/logs'):
                   return _job_log(path)
-              # Fixed diagnostic codes only. No response, redirect or stderr in logs.
               kind=('JOBS' if '/jobs?' in path
                     else 'TREE' if '/git/trees/' in path else 'LIST' if '/workflows/' in path else 'RUN')
               for attempt in range(2):
@@ -1269,7 +1257,6 @@ jobs:
                   raise RuntimeError(reason)
 
 
-          # Pin the runner and its read-only decision together. Keep prior retries valid.
           REUSE_RUNNER = '.github/workflows/g11-free-runner.yml'
           REUSE_HELPER = 'scripts/morning_state_reuse_v1.py'
           REUSE_PINS = {REUSE_RUNNER: '5ce27ef73b08461fe5a508990043df009d5a48e4', REUSE_HELPER: '45baa8641d177c9bcac7c761a4a9da9ca86a04f4'}
@@ -1329,7 +1316,6 @@ jobs:
 
 
           def _sources(trigger, day, now, query, wanted):
-              # A nonzero id also covers resumes. Never switch to a different origin then.
               yield from _runs(trigger,day,now,query)
               if not trigger and wanted=='DAY' and rescue.trial_open(now):
                   yield from _runs(0,day,now,query,rescue.WORKFLOW)
@@ -1344,8 +1330,6 @@ jobs:
               if not day<=created.date()<=now.date() or created>now:
                   return False
               if run['event']=='schedule':
-                  # In the pinned workflow scheduled NIGHT only occurs on the overnight
-                  # boundary. Do not spend a job query on every completed daytime cron.
                   updated=stamp(run['updated_at']).astimezone(JST) if run.get('updated_at') else None
                   if wanted in ('NIGHT','RESCUE') and updated and created.date()==updated.date():
                       if 2<=created.hour and updated.hour<22:
@@ -1358,8 +1342,6 @@ jobs:
 
 
           def early_night(now, title):
-              # Only a routing hint. The job, receipt, operational day, full settlement,
-              # final save and readback still have to pass the existing source checks.
               return 6<=now.hour<22 and title in ('LIVE-night-', 'LIVE-night-'+now.date().isoformat())
 
 
@@ -1416,8 +1398,6 @@ jobs:
                               saved=final_step(job)
                           except ValueError:
                               continue
-                          # Many successful short LIVE runs end with only an intermediate
-                          # checkpoint. Download the full log only for plausible final saves.
                           names={s['name'] for s in job['steps'] if s['conclusion']=='success'}
                           if set(JOB_STEPS[:4]+JOB_STEPS[-1:])<=names:
                               possible.append((job,saved))
@@ -1449,8 +1429,6 @@ jobs:
                   except ValueError:
                       continue
                   if not trusted:
-                      # A log from an unreviewed version can signal a conflict only.
-                      # It can never nominate a cache or justify a rescue.
                       other_night |= info['tier']=='NIGHT'
                       continue
                   key='g11-state-v4-published-%s-%d'%(day,rid)
@@ -1458,8 +1436,6 @@ jobs:
                   if wanted=='RESCUE':
                       _require(stamp(job['completed_at'])<=now,'FUTURE_GENERATION')
                       if info['tier']=='RESCUE':
-                          # Multiple successful publications can replay the very same
-                          # delayed settlement. Bind at most one, the newest final save.
                           order=(stamp(saved['completed_at']),rid)
                           if fallback is None or order>fallback[0]:
                               fallback=(order,item)
@@ -1480,7 +1456,108 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '0681943fadd3553872a920ed53f951dcb2848bf0d4ce51298553dbefc7ec6ec2  chooser.py' | sha256sum -c --status
+          echo 'dde877f24c3a4ff846663794b108c77f67b24a2b2238acf6f5b8313be3428231  chooser.py' | sha256sum -c --status
+      - name: Prepare short_day.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/short_day.py" <<'G11PY'
+          """One-day PREDEADLINE path. Caller verifies source pins and cache identity."""
+          import datetime as dt
+          import hashlib
+          import json
+
+          from night import JST, JOB_STEPS, REPO, need, number, pin, stamp
+          from rescue import TRIAL, _steps
+          from selection import INVALID, ROUTE, SAVED, SAVE, _events, _receipt, _digest, final_step
+
+          TITLE='LIVE-predeadline-'+TRIAL
+          RETRY='Retry saved publication after an early delivery failure'
+          STEPS=(ROUTE,'Restore frozen daily source','Save early encrypted critical checkpoint',
+                 'Publish persisted critical LOCKs','Resume remaining capture slots after the urgent public readback',
+                 'Encrypt changed state before persistence',*JOB_STEPS[:2],RETRY,JOB_STEPS[3],SAVE,
+                 'Report short LIVE delivery failures after continuation')
+          MODE='G11_CHECKPOINT_AUTHENTICATED_MODE='
+          STATE='G11_PUBLICATION_STATE_READBACK='
+          HTTP='G11_HOT_DELTA_HTTP='
+          READ='G11_HOT_DELTA_READBACK='
+          EARLY='G11_EARLY_PUBLICATION='
+          REPORT='G11_SHORT_CYCLE_DELIVERY='
+
+
+          def _object(raw):
+              obj=json.loads(raw)
+              need(isinstance(obj,dict) and json.dumps(obj,sort_keys=True,allow_nan=False)==raw)
+              return obj
+
+
+          def short_candidate(run,job,log,day):
+              try:
+                  need(day.isoformat()==TRIAL and isinstance(log,str) and 0<len(log)<=64*1024*1024)
+                  commit=run['head_sha']
+                  need(pin(commit,40) and run['workflow_id']==356761626 and
+                       run['path']=='.github/workflows/g11-free-runner.yml' and
+                       run['event']=='workflow_dispatch' and run['display_title']==job['name']==TITLE and
+                       run['name'] in ('runtime sync',TITLE) and job['workflow_name'] in ('runtime sync',TITLE))
+                  for key in ('repository','head_repository'):
+                      need(run[key]['id']==1367703708 and run[key]['full_name']==REPO)
+                  for x in (run,job):
+                      need(number(x['id']) and x['status']=='completed' and x['conclusion']=='success'
+                           and number(x['run_attempt']) and x['run_attempt']==1 and
+                           x['head_branch']=='main' and x['head_sha']==commit)
+                  need(number(job['run_id']) and job['run_id']==run['id'])
+                  created=stamp(run['created_at'])
+                  need(created.astimezone(JST).date()==day==stamp(job['completed_at']).astimezone(JST).date()
+                       and created<=stamp(job['started_at']))
+                  steps=_steps(job,STEPS)
+                  saved=final_step(job)
+                  need(saved==steps[SAVE] and stamp(saved['started_at']).astimezone(JST).hour>=12)
+                  for name in (JOB_STEPS[2],JOB_STEPS[5]):
+                      s,=[x for x in job['steps'] if x['name']==name]
+                      need(s['status']=='completed' and s['conclusion']=='skipped')
+
+                  events=_events(log,(MODE,STATE,HTTP,READ,EARLY,REPORT,'{"authority_sha256"'))
+                  indices=(0,1,2,2,2,2,3,3,3,3,5,7,7,8,8,8,8,9,10,11)
+                  need(len(events)==len(indices))
+                  last=created
+                  for i,(ts,_) in zip(indices,events):
+                      s=steps[STEPS[i]]
+                      need(last<=ts and stamp(s['started_at'])<=ts<stamp(s['completed_at'])+dt.timedelta(seconds=1))
+                      last=ts
+                  m=[x for _,x in events]
+                  need(m[0]==dict(operational_date=TRIAL,phase='predeadline',recovery_route='UNCHANGED'))
+                  frozen=_object(m[1])
+                  need(frozen['frozen']=='true' and frozen['checkout_candidate']=='false')
+                  suffix=f"{TRIAL}-{run['id']}"
+                  key='g11-state-v4-published-'+suffix
+                  need(m[2]==SAVED+'g11-state-v4-delta-'+suffix and m[4]==SAVED+'g11-state-v4-critical-'+suffix)
+                  need(m[3]==m[10]==m[17]==MODE+'AES256_OCB' and m[5]==m[12]==STATE+'PASS')
+                  need(m[11]==SAVED+key+'-1-checkpoint' and m[18]==SAVED+key)
+                  need(m[19]==REPORT+'success RETRY=success RESEARCH=skipped SEPARATE_WORKFLOW=true')
+                  receipts=[]
+                  for i in (8,15):
+                      row=_object(m[i])
+                      phase,digest=_receipt(row,TRIAL)
+                      need(phase=='PREDEADLINE' and row['runtime_source_sha']==frozen['source_sha']
+                           and row['authority_sha256']==frozen['authority_sha256']
+                           and row['site_get_sha256']==row['site_payload_sha256'])
+                      need(m[i-2]==HTTP+'200' and m[i-1]==READ+'PASS SOURCE_SHA='+row['site_get_sha256'])
+                      need(m[i+1].startswith(EARLY))
+                      ack=_object(m[i+1][len(EARLY):])
+                      need(ack['status']=='PASS' and ack['authority']==row['authority_sha256']
+                           and type(ack['prediction_recalculation']) is int and ack['prediction_recalculation']==0)
+                      receipts.append(digest)
+                  info=dict(run=run['id'],job=job['id'],commit=commit,tier='DAY',day=TRIAL)
+                  info['evidence']=_digest(dict(**info,phase=phase,receipts=receipts,steps=STEPS,key=key,
+                      log_sha256=hashlib.sha256(log.encode()).hexdigest(),repository=REPO,workflow_id=run['workflow_id']))
+                  return info,key,saved['started_at'],saved['completed_at']
+              except INVALID:
+                  return None
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '990692c4d9361e3f4e2a05ebc5cc1beda366d17d17d886d0c0df1950955ae863  short_day.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1514,7 +1591,6 @@ jobs:
               return here.hour>=22 or here.time()<dt.time(2,15)
 
           def watchdog_due(now,finished):
-              # This completion is a clock only. It must belong to the same overnight window.
               then=stamp(finished).astimezone(JST)
               return (then<=now and before_morning(then) and before_morning(now)
                       and slot_date(then,'NIGHT')==slot_date(now,'NIGHT'))
@@ -1523,8 +1599,6 @@ jobs:
               return 12<=now.astimezone(JST).hour<21
 
           def no_live_night(day, query=_gh):
-              # Only the previous operating day is eligible. A delayed explicit NIGHT
-              # or an unresolved overnight clock event must settle before a new rescue.
               for row in _runs(0,dt.date.fromisoformat(day),dt.datetime.now(JST),query,all_states=True):
                   need(row['workflow_id']==WORKFLOW and row['head_branch']=='main','active_identity')
                   if row['status']=='completed':continue
@@ -1536,7 +1610,6 @@ jobs:
               return True
 
           def prevent_rescue(state,tier):
-              # Older receivers omit the flag. It only governs a new rescue reservation.
               flag=state.get('prevent_rescue',False)
               if type(flag) is not bool:raise _Hold('RESCUE_POLICY')
               return flag and tier=='RESCUE' and state['state']=='empty'
@@ -1555,7 +1628,6 @@ jobs:
               need(rescue_window(dt.datetime.now(JST)),'rescue_end')
 
           def due_slot(now,trigger,title,cron):
-              # Keep late cron deliveries out of other slots, including future years.
               trial=trial_open(now)
               if cron==EXTRA_NIGHT:
                   if trigger or not before_morning(now):return None
@@ -1575,7 +1647,34 @@ jobs:
               else:return None
               return tier,slot_date(now,tier,title).isoformat()
 
+          ONCE=52219657298
+          ONCE_JOB=161484625638
+          ONCE_COMMIT='b5ed50175b19af6a175ad8b4ed7ffef10292873e'
+
+          def once(now):
+              return E.get('CLOCK_KIND')=='once' and now.date().isoformat()==TRIAL and 12<=now.hour<22
+
+          def select_day(trigger,now,query=_gh):
+              import chooser,short_day
+              need(once(now) and trigger in (0,ONCE),'bound')
+              run,=chooser._runs(ONCE,now.date(),now,query)
+              need(run['head_sha']==ONCE_COMMIT,'commit')
+              chooser._reviewed(ONCE_COMMIT,query,{**chooser.BLOBS,**chooser.DELAYED_PINS,
+                  'scripts/critical_saved_publication_v1.py':'0013a3c6f6abcd77aa56e194f7a3f6e6438807e9'})
+              obj=json.loads(query(chooser.ACTIONS+'runs/%d/jobs?per_page=100'%ONCE))
+              need(len(obj['jobs'])==obj['total_count'],'jobs')
+              job,=[j for j in obj['jobs'] if j['name']==short_day.TITLE]
+              need(job['id']==ONCE_JOB and stamp(job['completed_at'])<=now,'job')
+              proof=short_day.short_candidate(run,job,query(chooser.ACTIONS+'jobs/%d/logs'%ONCE_JOB),now.date())
+              need(proof,'proof')
+              return proof
+
           def validate_window(now,info,start,end):
+              if E.get('CLOCK_KIND')=='once':
+                  need(once(now) and info['tier']=='DAY' and info['day']==TRIAL and info['run']==ONCE
+                      and info['job']==ONCE_JOB and info['commit']==ONCE_COMMIT
+                      and stamp(start).astimezone(JST).date()==now.date() and stamp(start)<=stamp(end)<=now,'day')
+                  return
               if info['tier']=='NIGHT':return
               if info['tier']=='RESCUE':
                   need(rescue_window(now) and info['day']==slot_date(now,'RESCUE').isoformat()
@@ -1591,7 +1690,6 @@ jobs:
                       f.write(f'{k}={v}\n')
 
           def check_space(archive,free):
-              # Cache packaging is not a measure of ciphertext size. Advisory only.
               if archive*100>=_LIMIT*85:
                   print('::warning::G11_DRIVE_LARGE_CACHE archive_bytes',archive,
                         'ciphertext_reference_bytes',_LIMIT)
@@ -1615,6 +1713,10 @@ jobs:
                   return None
               need(E.get('GITHUB_RUN_ATTEMPT')=='1' and not E.get('SOURCE_CRON'),'clock_attempt')
               day=E['CLOCK_DAY']
+              if kind=='once':
+                  need(once(now) and day==TRIAL and event=='push' and E['GITHUB_ACTOR_ID']=='320783670'
+                      and not E.get('SOURCE_RUN') and not E.get('SOURCE_WORKFLOW'),'once')
+                  return 'DAY',day
               if kind=='push':
                   need(event=='push' and not E.get('SOURCE_RUN') and not E.get('SOURCE_WORKFLOW'),'push')
                   wake=E['CLOCK_WAKE']
@@ -1642,7 +1744,6 @@ jobs:
                   need(E['GITHUB_EVENT_NAME']=='workflow_dispatch' and E['GITHUB_ACTOR_ID']=='320783670','test')
                   f=Path(E['RUNNER_TEMP'])/'g11-test-only'
                   data=hashlib.shake_256(('G11-test-only-'+day).encode()).digest(33554449)
-                  # The source is synthetic and reproducible. It can never enter a regular slot.
                   with f.open('xb') as dest:dest.write(data)
                   submit(f,dict(tier='TEST',day=day,run=int(E['GITHUB_RUN_ID']),job=1,cache=0,
                            commit=E['GITHUB_SHA'],evidence=hashlib.sha256(data).hexdigest()))
@@ -1687,7 +1788,7 @@ jobs:
                       trigger=existing['run']
                       need(type(trigger) is int and trigger>0,'pending')
                   else:need(existing['state']=='empty','pending')
-                  proof=choose(trigger,tier,now,title=title)
+                  proof=select_day(trigger,now) if once(now) else choose(trigger,tier,now,title=title)
                   if not proof:
                       need(existing['state']=='empty','resume')
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
@@ -1719,7 +1820,21 @@ jobs:
                        and os.listdir(f.parent)==['state.tgz.gpg'] and f.lstat().st_uid==os.getuid(),'file')
                   new_clock=routed_clock(dt.datetime.now(JST))
                   if new_clock:need(new_clock==(info['tier'],info['day']),'clock_drift')
-                  submit(f,dict(info,cache=row['id']))
+                  original=dict(info,cache=row['id'])
+                  if not once(now):submit(f,original)
+                  else:
+                      import time
+                      for attempt in range(4):
+                          try:
+                              submit(f,original)
+                              return
+                          except _Hold as err:
+                              if attempt==3 or str(err) not in ('RPC_HOLD','RPC_REJECTED','RPC_STATUS','TRANSFER_HOLD'):raise
+                              print('G11_SAME_ORIGINAL_RECHECK',attempt+1,str(err),flush=True)
+                              time.sleep(15*(attempt+1))
+                              state=rpc(dict(op='status',m=dict(day=TRIAL,tier='DAY')))
+                              need(state['run']==ONCE and state['state'] in ('upload','verify','done'),'bound_resume')
+                              validate_window(dt.datetime.now(JST),info,start,end)
               else:raise ValueError()
 
           if __name__=='__main__':
@@ -1731,7 +1846,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py' | sha256sum -c --status
+          echo '73cf1c87c268437f706ee89d557c7524b4c0275cd789945ee7e1cd3705b0fa3e  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1774,12 +1889,13 @@ jobs:
           set -euo pipefail
           (cd "$RUNNER_TEMP" && sha256sum --check --status <<'G11SUM'
           aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
-          11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py
-          88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py
-          7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py
-          8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          0681943fadd3553872a920ed53f951dcb2848bf0d4ce51298553dbefc7ec6ec2  chooser.py
-          0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py
+          144b26e2e9294a2d786aa0b27bfc34208f9be8c7ab12a21c683532da1eeefe07  selection.py
+          2319a9d69cc30087a866cb94fa7c6f07224948b9802796835de6356910254504  sender.py
+          903363dc12fcc1e4d94f62eb50828858dc686249bb90ef6d25b4bdeffbc09c47  inventory.py
+          9464c6f7dfc86abeebdc0a2b8d281958b86394c9d165d6743adb8eb6faf7c559  rescue.py
+          dde877f24c3a4ff846663794b108c77f67b24a2b2238acf6f5b8313be3428231  chooser.py
+          990692c4d9361e3f4e2a05ebc5cc1beda366d17d17d886d0c0df1950955ae863  short_day.py
+          73cf1c87c268437f706ee89d557c7524b4c0275cd789945ee7e1cd3705b0fa3e  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
