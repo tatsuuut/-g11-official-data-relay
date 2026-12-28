@@ -71,7 +71,9 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
 
     try:
         with gzip_stream(archive, decompressor) as compressed:
-            with tarfile.open(fileobj=compressed, mode='r|') as handle:
+            # Bound the stream buffers while reducing small reads and writes.
+            with tarfile.open(fileobj=compressed, mode='r|', bufsize=64 * 1024,
+                              copybufsize=256 * 1024) as handle:
                 handle.extractall(staging, members=checked_members(handle), filter='data')
             # tar stops at its end marker; also consume the gzip footer/CRC.
             while compressed.read(1024 * 1024):
