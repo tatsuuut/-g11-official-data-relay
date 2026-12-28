@@ -41,6 +41,7 @@ HANDOFF_SETUP_SECONDS = 145
 WARM_HANDOFF_FROM = date(2026, 11, 22)
 WARM_PUBLICATION_RESERVE_SECONDS = 145
 WARM_SUCCESSOR_SETUP_SECONDS = 145
+FIRST_RECHECK_FROM = date(2026, 12, 29)
 
 
 def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancelled_days,
@@ -52,7 +53,15 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
     key = task['RACE_KEY']
     pre = store.root / 'snapshots' / 'predeadline'
     warm = bool(os.environ.get('G11_WARM_CAPTURE_REMAINING')) and now.date() >= WARM_HANDOFF_FROM
-    if warm:
+    # Reconsider an earlier complete pair when a nearby race kept us collecting.
+    # Preserve every existing first-pass decision, including its timing budget.
+    recheck = (not warm and now.date() >= FIRST_RECHECK_FROM
+               and (deadline - now).total_seconds() > URGENT_READY_SECONDS
+               and task['SOURCE_ID'] in acquired and key in eligible
+               and key[:-3] not in cancelled_days
+               and all((pre / f'{kind}-{key}.json').is_file()
+                       for kind in ('beforeinfo', 'odds3t')))
+    if warm or recheck:
         # A later pair must not hide a previously completed, earlier deadline.
         # Only this pass's acquired races count; restored LOCKs are not recut.
         changed = {row['RACE_KEY'] for row in plan if row['SOURCE_ID'] in acquired}
@@ -65,7 +74,8 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
         if not ready:
             return False
         deadline, key = min(ready)
-        ready_seconds = WARM_PUBLICATION_RESERVE_SECONDS + remaining_slots * DEGRADED_SPACING_SECONDS
+        ready_seconds = (WARM_PUBLICATION_RESERVE_SECONDS + remaining_slots * DEGRADED_SPACING_SECONDS
+                         if warm else URGENT_READY_SECONDS)
     else:
         if not all((pre / f'{kind}-{key}.json').is_file() for kind in ('beforeinfo', 'odds3t')):
             return False
@@ -87,13 +97,15 @@ def urgent_pair_handoff(store, task, deadline, now, following, eligible, cancell
     # An overlapping race with too little time for continuation capture stays
     # here. Include the warm publication and fresh worker setup, including ties.
     setup = (WARM_PUBLICATION_RESERVE_SECONDS + WARM_SUCCESSOR_SETUP_SECONDS
-             if warm else HANDOFF_SETUP_SECONDS)
+             if warm or recheck else HANDOFF_SETUP_SECONDS)
     successor_budget = setup + remaining_slots * DEGRADED_SPACING_SECONDS
     if (min(pending) - now).total_seconds() < successor_budget:
         return False
     _report('WARM_PAIR_PUBLICATION_HANDOFF' if warm else 'URGENT_PAIR_PUBLICATION_HANDOFF', race_key=key,
             remaining_seconds=round((deadline - now).total_seconds(), 3),
             following_due_sources=len(pending), next_deadline_jst=min(pending).isoformat(),
+            **({'earlier_pair_rechecked': True, 'successor_capture_reserve_seconds': successor_budget}
+               if recheck else {}),
             **({'remaining_request_slots': remaining_slots,
                 'publication_reserve_seconds': WARM_PUBLICATION_RESERVE_SECONDS,
                 'successor_capture_reserve_seconds': successor_budget} if warm else {}))

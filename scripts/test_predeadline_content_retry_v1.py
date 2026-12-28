@@ -256,6 +256,96 @@ class RetryTests(unittest.TestCase):
                 early_wait_seconds=0, early_capture=True)
         self.assertEqual(result['ACQUIRED'][:4], [r['SOURCE_ID'] for r in self.plan[:4]])
 
+    def first_pass_congestion(self):
+        # Replay the order and whole-second spacing of run 52202897811, job
+        # 161430536495, on the next day. All four pairs use synthetic bodies.
+        self.setup_paced_day(degraded=True)
+        self.now = datetime(2026, 12, 29, 10, 39, 22, tzinfo=JST)
+        self.prior_start = self.now - timedelta(seconds=30)
+        self.plan = []
+        for venue, minute in [('16', 43), ('02', 45), ('22', 48), ('04', 51)]:
+            end = self.now.replace(minute=minute, second=0)
+            for kind in ('BEFOREINFO', 'ODDS3T'):
+                row = self.task(kind, '20261229-' + venue + '-01')
+                row.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
+                           MUST_FINISH_BEFORE_JST=end.isoformat())
+                self.plan.append(row)
+                self.responses[row['SOURCE_ID']] = ['complete']
+        return [r['SOURCE_ID'] for r in self.plan]
+
+    def test_first_pass_rechecks_earliest_pair_then_resumes_only_unspent_slots(self):
+        expected = self.first_pass_congestion()
+        output = self.root / 'step-output'
+        env = {'G11_URGENT_WARM_HANDOFF': 'true', 'G11_WARM_CAPTURE_REMAINING': '',
+               'GITHUB_OUTPUT': str(output)}
+        with patch.dict(os.environ, env):
+            first = retry.collect_with_retry(self.original, self.runner, max_requests=8,
+                early_wait_seconds=0, early_capture=True)
+        self.assertEqual(first['ACQUIRED'], expected[:4])
+        self.assertEqual(first['WARM_REMAINING'], 4)
+        self.assertEqual(output.read_text().splitlines(), ['warm=true'])
+        self.assertEqual(self.now.isoformat(), '2026-12-29T10:40:52+09:00')
+        report, = [json.loads(line.split('=', 1)[1]) for line in self.log.getvalue().splitlines()
+                   if 'URGENT_PAIR_PUBLICATION_HANDOFF' in line]
+        self.assertIs(report['earlier_pair_rechecked'], True)
+        self.assertEqual(report['race_key'], '20261229-16-01')
+        self.assertEqual(report['remaining_seconds'], 128)
+        self.assertEqual(report['successor_capture_reserve_seconds'], 410)
+        self.assertEqual(report['next_deadline_jst'], '2026-12-29T10:48:00+09:00')
+        # Simulate the reserved wait. No prediction, real GET or delivery occurs.
+        self.sleep(290)
+        with patch.dict(os.environ, {**env, 'G11_WARM_CAPTURE_REMAINING': '4'}):
+            second = retry.collect_with_retry(self.original, self.runner,
+                max_requests=first['WARM_REMAINING'], early_wait_seconds=0, early_capture=True)
+        self.assertEqual(second['ACQUIRED'], expected[4:])
+        self.assertNotIn('WARM_REMAINING', second)
+        self.assertEqual([sid for sid, _ in self.attempts], expected)
+        self.assertEqual([sid for sid, _ in self.writes], expected)
+        for (_, at), task in zip(self.writes, self.plan):
+            self.assertLess(at, datetime.fromisoformat(task['MUST_FINISH_BEFORE_JST']))
+        for (_, before), (_, after) in zip(self.attempts, self.attempts[1:]):
+            self.assertGreaterEqual((after-before).total_seconds(), 30)
+
+    def test_first_pass_recheck_preserves_cutoffs_and_only_uses_current_complete_pairs(self):
+        ids = self.first_pass_congestion()
+        saved = self.root / 'snapshots/predeadline'
+        for source in ids[:4]:
+            (saved / (source + '.json')).write_text('{}')
+        eligible = {r['RACE_KEY'] for r in self.plan}
+        now = self.now + timedelta(seconds=90)
+
+        def handoff(first=180, latest=248, following=410, acquired=ids[:4],
+                    included=eligible, cancelled=None, slots=4):
+            for row, seconds in zip(self.plan, [first]*2 + [latest]*2 + [following]*2):
+                end = now + timedelta(seconds=seconds)
+                row.update(DUE_AT_JST=(end-timedelta(minutes=7)).isoformat(),
+                           MUST_FINISH_BEFORE_JST=end.isoformat())
+            return retry.urgent_pair_handoff(self.runner.store, self.plan[3],
+                now+timedelta(seconds=latest), now, self.plan[4:], included,
+                cancelled or {}, slots, acquired=acquired, plan=self.plan)
+
+        with patch.dict(os.environ, {'G11_URGENT_WARM_HANDOFF': 'true',
+                                    'G11_WARM_CAPTURE_REMAINING': '', 'GITHUB_OUTPUT': ''}):
+            self.assertTrue(handoff())  # 180 s urgent, 290 + 4 x 30 s reserved.
+            self.assertFalse(handoff(first=180.001))
+            self.assertFalse(handoff(first=0))
+            self.assertFalse(handoff(following=409.999))
+            self.assertFalse(handoff(slots=0))
+            self.assertFalse(handoff(acquired=ids[:2]))
+            self.assertFalse(handoff(acquired=ids[2:4]))
+            self.assertFalse(handoff(included=eligible - {'20261229-16-01'}))
+            self.assertFalse(handoff(cancelled={'20261229-16': 'b'*64}))
+            self.assertFalse(handoff(cancelled={'20261229-02': 'b'*64}))
+            self.assertFalse(handoff(included=eligible - {'20261229-22-01'}))
+            # The original first-pass gate still uses 145 + 4 x 30 s.
+            self.assertTrue(handoff(first=120, latest=150, following=265))
+            self.assertFalse(handoff(first=120, latest=150, following=264.999))
+            for source in (ids[0], ids[2]):
+                path = saved / (source + '.json')
+                path.unlink()
+                self.assertFalse(handoff())
+                path.write_text('{}')
+
     def test_official_host_release_preserves_urgent_remainder_from_full_second_attempt(self):
         self.november20_congestion(next_minute=6)
         release = self.now + timedelta(seconds=1)

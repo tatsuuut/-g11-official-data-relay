@@ -10,7 +10,7 @@ on:
       - "scripts/**"
   push:
     branches:
-      - main
+      - codex/g11-first-pair-recheck-20261229-01
     paths:
       - ".github/workflows/**"
       - ".github/actions/**"
