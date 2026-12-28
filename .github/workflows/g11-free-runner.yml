@@ -913,6 +913,7 @@ jobs:
         if: always()&&steps.due.outcome=='success'&&(steps.reuse.outcome!='success'||steps.reuse.outputs.same!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.due.outputs.phase!='dry-run'&&steps.research-night.outputs.waiting!='true'
         id: encrypt-state
         env:
+          G11_SHARE_P3_DAY: ${{steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.frozen=='true'&&steps.critical-publish.outcome=='success'&&steps.due.outputs.operational_date||''}}
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
         run: |
           set -euo pipefail
@@ -1799,6 +1800,7 @@ jobs:
           (steps.due.outputs.phase != 'predeadline' || steps.publish.outcome == 'success' || steps.deme-live.outcome == 'success' || (steps.warm.outcome == 'success' && steps.critical-retry.outcome == 'success'))
         id: delivery-state
         env:
+          G11_SHARE_P3_DAY: ${{steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.frozen=='true'&&steps.critical-publish.outcome=='success'&&steps.due.outputs.operational_date||''}}
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
         run: |
           set -euo pipefail
@@ -1811,7 +1813,7 @@ jobs:
           python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
             --output .relay-cache/state-delivery.tgz.gpg
           exec 3<&-
-          cp .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
+          mv .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
           [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
       - name: Save state
