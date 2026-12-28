@@ -1249,6 +1249,12 @@ jobs:
                   raise RuntimeError(reason)
 
 
+          # Pin the runner and its read-only decision together. Keep prior retries valid.
+          REUSE_RUNNER = '.github/workflows/g11-free-runner.yml'
+          REUSE_HELPER = 'scripts/morning_state_reuse_v1.py'
+          REUSE_PINS = {REUSE_RUNNER: '5ce27ef73b08461fe5a508990043df009d5a48e4', REUSE_HELPER: '45baa8641d177c9bcac7c761a4a9da9ca86a04f4'}
+
+
           def _reviewed(commit, query, pins=BLOBS):
               _require(pin(commit,40),'BAD_COMMIT')
               obj=json.loads(query(BASE+'git/trees/'+commit+'?recursive=1'))
@@ -1256,10 +1262,13 @@ jobs:
               found={}
               for item in obj['tree']:
                   name=item['path']
-                  if name in pins:
+                  if name in pins or (REUSE_RUNNER in pins and name == REUSE_HELPER):
                       _require(name not in found and item['type']=='blob' and item['mode']=='100644',
                                'UNEXPECTED_BLOB')
                       found[name]=item['sha']
+              if (pins.get(REUSE_RUNNER)==BLOBS[REUSE_RUNNER] and
+                      found.get(REUSE_RUNNER)==REUSE_PINS[REUSE_RUNNER]):
+                  pins={**pins,**REUSE_PINS}
               _require(found==pins,'REVIEW_RELAY_CHANGES')
 
 
@@ -1424,7 +1433,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '7d50147f394dea079d30bd74917a8b6edf64a9cdcee82e1811c3bd8c709b062b  chooser.py' | sha256sum -c --status
+          echo '274f033e2869df7b9daabcb1926b74429c9d872def7cecb380527f855f43242a  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1700,7 +1709,7 @@ jobs:
           6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
           01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          7d50147f394dea079d30bd74917a8b6edf64a9cdcee82e1811c3bd8c709b062b  chooser.py
+          274f033e2869df7b9daabcb1926b74429c9d872def7cecb380527f855f43242a  chooser.py
           dbf669a5d42748434cabacbd560e3ba25422fe8f0489fa90f3c9363365b643d1  backup.py
           G11SUM
           )

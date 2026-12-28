@@ -13,6 +13,7 @@ ALLOWED_FILES = {
     "scripts/test_morning_guard_v1.py",
     ".github/workflows/g11-morning-wake.yml",
     "scripts/morning_guard_v1.py",
+    "scripts/morning_state_reuse_v1.py",
     "ops/morning-start.txt",
     "ops/morning-wake.txt",
     ".github/workflows/g11-drive-deposit-v3.yml",

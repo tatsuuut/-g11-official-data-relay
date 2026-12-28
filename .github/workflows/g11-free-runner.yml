@@ -605,25 +605,13 @@ jobs:
           import pathlib
           import sys
           from g11.wild_pack.v1 import bet_oos_collection_v1 as wild_bet
+          sys.path.insert(0, '../scripts')
+          from morning_state_reuse_v1 import validate_status, remember_prior
           root = pathlib.Path(sys.argv[1])
           status = wild_bet.status(root)
-          if status["BET_ELIGIBLE_RACES"] < 4020:
-              raise SystemExit("WILD_BET_BOOTSTRAP_COUNT_REGRESSION")
-          if status["TARGET_RACES"] != 10000:
-              raise SystemExit("WILD_BET_BOOTSTRAP_TARGET")
-          if status["REMAINING_RACES"] != max(
-              0, status["TARGET_RACES"] - status["BET_ELIGIBLE_RACES"]
-          ):
-              raise SystemExit("WILD_BET_BOOTSTRAP_REMAINING")
-          if (
-              status["FULLY_OOS_UPSTREAM"] is not True
-              or status["PREDICTION_TIME_ODDS"] is not True
-              or status["FIRST_CURRENT_READY"] is not False
-              or status["PRODUCTION_MONETARY_ACTION"] != "PROHIBITED"
-              or status["APP_PRODUCTION_SOURCE_CHANGED"] is not False
-              or status["P3_MUTATED"] is not False
-          ):
-              raise SystemExit("WILD_BET_BOOTSTRAP_SAFETY")
+          validate_status(status)
+          if '${{steps.due.outputs.phase}}' == 'morning' and '${{steps.authority.outputs.frozen}}' == 'true':
+              remember_prior(root/'bet-status.json', pathlib.Path('../.relay-output/prior-bet.json'))
           wild_bet._write_json_atomic(root / "bet-status.json", status)
           PY
       - name: Verify encrypted WILD CURRENT app projection
@@ -937,8 +925,15 @@ jobs:
           rm -f .relay-output/deme-discovery-public.json
           timeout 90 python3 scripts/saved_deme_recovery_v1.py --day '${{steps.due.outputs.operational_date}}' \
             --state-root .relay-state --source-root .g11-deme-research --feed .relay-output/feed.json
+      - name: Reuse only verified unchanged morning state
+        id: reuse
+        if: steps.due.outputs.phase=='morning'&&steps.runtime.outcome=='success'&&steps.authority.outputs.frozen=='true'
+        continue-on-error: true
+        env:
+          BASE_KEY: ${{steps.restore-state.outputs.cache-matched-key}}
+        run: python3 scripts/morning_state_reuse_v1.py '${{steps.due.outputs.operational_date}}'
       - name: Encrypt changed state before persistence
-        if: always()&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.due.outputs.phase!='dry-run'&&steps.research-night.outputs.waiting!='true'
+        if: always()&&(steps.reuse.outcome!='success'||steps.reuse.outputs.same!='true')&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.due.outputs.phase!='dry-run'&&steps.research-night.outputs.waiting!='true'
         id: encrypt-state
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
@@ -1823,7 +1818,7 @@ jobs:
           fi
       - name: Persist delivery receipts
         if: >-
-          always() && !cancelled() && steps.due.outputs.phase != 'dry-run' && steps.research-night.outputs.waiting!='true' &&
+          always() && !cancelled() && (steps.reuse.outcome!='success'||steps.reuse.outputs.same!='true') && steps.due.outputs.phase != 'dry-run' && steps.research-night.outputs.waiting!='true' &&
           (steps.due.outputs.phase != 'predeadline' || steps.publish.outcome == 'success' || steps.deme-live.outcome == 'success' || (steps.warm.outcome == 'success' && steps.critical-retry.outcome == 'success'))
         id: delivery-state
         env:
@@ -2089,7 +2084,7 @@ jobs:
         if: >-
           always() && !cancelled() &&
           steps.runtime.outcome == 'success' &&
-          steps.encrypt-state.outputs.ready == 'true' &&
+          (steps.encrypt-state.outputs.ready=='true'||(steps.reuse.outcome=='success'&&steps.reuse.outputs.same=='true')) &&
           steps.due.outputs.phase == 'morning'
         env:
           GH_TOKEN: ${{github.token}}
