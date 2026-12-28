@@ -935,12 +935,18 @@ jobs:
             exit 0
           fi
           mkdir -p .relay-cache
+          if [ -n "${G11_SHARE_P3_DAY}" ] && [ '${{steps.warm.outcome}}' = success ]; then
+            env -u G11_PRIVATE_REPO_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN timeout -k 1s 6s python3 -S scripts/live_receipt_v1.py modes "${G11_SHARE_P3_DAY}" || echo G11_LIVE_RECEIPT=MODES_UNAVAILABLE
+          fi
           encrypted=".relay-cache/state.tgz.gpg"
           exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
           python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
             --output "${encrypted}"
           exec 3<&-
           test -s "${encrypted}"
+          if [ -s .relay-output/receipt-source-modes.json ] && [ -s .relay-output/compact-publication-proof.json ]; then
+            env -i RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" timeout -k 3s 125s nice -n 12 python3 -B -S scripts/live_receipt_v1.py inspect "${G11_SHARE_P3_DAY}" 3<<<"${G11_PRIVATE_REPO_TOKEN}" </dev/null >.relay-output/receipt-inspect.log 2>&1 &
+          fi
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
       - name: Save only encrypted runtime state
         if: >-
@@ -1807,6 +1813,60 @@ jobs:
               --store .relay-state/store --feed .relay-output/feed.json \
               --projection-output .relay-output/deme-discovery-public.json
           fi
+      - name: Seal the additional LIVE receipt
+        id: receipt-seal
+        if: >-
+          steps.due.outputs.phase=='predeadline'&&steps.authority.outputs.frozen=='true'&&
+          steps.critical-save.outputs.ready=='true'&&steps.critical-save.outputs.full-ready!='true'&&
+          steps.critical-publish.outcome=='success'&&steps.warm.outcome=='success'&&
+          steps.publication-state-verified.outputs.full-ready=='true'&&steps.critical-retry.outcome=='success'&&
+          steps.critical-retry.outputs.feed_sha!=''&&steps.publish.outcome=='skipped'&&steps.deme-live.outcome=='skipped'
+        continue-on-error: true
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          G11_EXTRA_FEED: ${{steps.critical-retry.outputs.feed_sha}}
+        run: |
+          if [ ! -s .relay-output/receipt-inspected.json ]; then
+            echo G11_LIVE_RECEIPT=KEEP_FULL_INSPECTION_UNAVAILABLE
+            exit 0
+          fi
+          timeout -k 3s 45s python3 -S scripts/live_receipt_v1.py seal '${{steps.due.outputs.operational_date}}'
+      - name: Save only the sealed LIVE receipt
+        id: receipt-save
+        if: steps.receipt-seal.outcome=='success'&&steps.receipt-seal.outputs.key!=''
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ${{steps.receipt-seal.outputs.key}}
+          path: .relay-output/site-receipt.gpg
+      - name: Exclude the local copy from receipt readback
+        id: receipt-clear
+        if: steps.receipt-save.outcome=='success'
+        continue-on-error: true
+        run: mv .relay-output/site-receipt.gpg .relay-output/site-receipt.sent.gpg
+      - name: Restore the exact uploaded LIVE receipt
+        if: steps.receipt-clear.outcome=='success'
+        id: receipt-readback
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: ${{steps.receipt-seal.outputs.key}}
+          path: .relay-output/site-receipt.gpg
+          fail-on-cache-miss: true
+      - name: Verify full state and additional LIVE receipt
+        if: steps.receipt-readback.outcome=='success'
+        id: receipt-verify
+        continue-on-error: true
+        env:
+          G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          GH_TOKEN: ${{github.token}}
+          G11_RECEIPT_HIT: ${{steps.receipt-readback.outputs.cache-hit}}
+          G11_RECEIPT_MATCHED: ${{steps.receipt-readback.outputs.cache-matched-key}}
+        run: timeout -k 3s 60s python3 -S scripts/live_receipt_v1.py verify '${{steps.due.outputs.operational_date}}'
+      - name: Commit the verified additional LIVE receipt
+        id: receipt-commit
+        if: steps.receipt-verify.outcome=='success'&&steps.receipt-verify.outputs.verified=='true'
+        run: echo G11_LIVE_RECEIPT=EXACT_FULL_AND_RECEIPT
       - name: Persist delivery receipts
         if: >-
           always() && !cancelled() && steps.due.outcome=='success' && (steps.reuse.outcome!='success'||steps.reuse.outputs.same!='true') && steps.due.outputs.phase != 'dry-run' && steps.research-night.outputs.waiting!='true' &&
@@ -1821,13 +1881,17 @@ jobs:
             echo 'ready=false' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          mkdir -p .relay-cache
-          exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
-          python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
-            --output .relay-cache/state-delivery.tgz.gpg
-          exec 3<&-
-          mv .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
-          echo 'ready=true' >> "${GITHUB_OUTPUT}"
+          if [ '${{steps.receipt-commit.outcome}}' = success ]; then
+            echo 'ready=false' >> "${GITHUB_OUTPUT}"
+          else
+            mkdir -p .relay-cache
+            exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
+            python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state \
+              --output .relay-cache/state-delivery.tgz.gpg
+            exec 3<&-
+            mv .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg
+            echo 'ready=true' >> "${GITHUB_OUTPUT}"
+          fi
           [ '${{steps.wild4-followup.outputs.needed}}' = false ] || [ '${{steps.wild4-followup.outputs.sent}}' = true ] || { [ '${{steps.wild4-early.outputs.sent}}' = true ] && [ '${{steps.wild4-followup.outputs.needed}}' != true ]; } || [ '${{steps.due.outputs.phase}}' != predeadline ] || GH_TOKEN="${{github.token}}" gh workflow run g11-morning-odds-footprint-4bet-shadow-v1.yml -f mode=wild4 -f operational_date='${{steps.due.outputs.operational_date}}' || echo WILD4_DISPATCH_RETRY
       - name: Save state
         if: always()&&steps.delivery-state.outputs.ready=='true'&&steps.deme-live.outcome!='success'
