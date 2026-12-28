@@ -102,6 +102,8 @@ ALLOWED_FILES = {
     "scripts/repair_saved_morning_receipts_v1.py",
     "scripts/test_morning_source_receipt_limit_v1.py",
     "scripts/encrypt_runtime_state_v1.py",
+    "scripts/p3_shared_state_v1.py",
+    "scripts/test_p3_shared_state_v1.py",
     "scripts/test_predeadline_latency_v1.py",
     "docs/predeadline-latency-20261106.md",
     "scripts/predeadline_dispatch_v1.py",

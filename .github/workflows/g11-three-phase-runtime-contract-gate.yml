@@ -684,6 +684,7 @@ jobs:
           test_compact_publication_checkpoint_v1
           test_compact_runtime_recovery_v1
           test_compact_cancel_recovery_v1
+          test_p3_shared_state_v1
 
       - name: Verify November 8 short LIVE cycle and saved-only retries
         run: python3 -m unittest discover -s scripts -p test_predeadline_fast_lane_v1.py -v
@@ -894,7 +895,7 @@ jobs:
           from pathlib import Path
           caller=Path('.github/workflows/g11-morning-odds-footprint-4bet-shadow-v1.yml').read_text()
           worker=Path('.g11-context-guard/.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert 'g11-wild4-shadow-lock-only.yml@cc361003a254955aa30d1fd17a5834e923b4bbea' in caller
+          assert 'g11-wild4-shadow-lock-only.yml@445f1bb4e52f2e2c1bed9f2a0b1f7093393580d9' in caller
           assert '.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8' in worker
           # The live workflow may add only the reviewed read-only dependency step.
           import hashlib
@@ -902,12 +903,13 @@ jobs:
           # Verify the exact helper selected for WILD4 and the corresponding
           # storage sources on main. The historical guard below stays frozen.
           import subprocess
-          assert hashlib.sha256(current.encode()).hexdigest() == 'a9207471c4f4a7ace825f9a1e9afa64c14aa398bade04e6f6680dc7d27fdcdd4'
-          helper='.github/actions/g11-public-python@0e22054b8bd14f23410c197f67a571dad27ddbad'
+          assert hashlib.sha256(current.encode()).hexdigest() == '5429e4eae36a74103dc94d269e9b91c790f177cb831cd2cac72bed0eb5e25053'
+          helper='.github/actions/g11-public-python@0e181f8d550b9d11cdff191fcb782cc7979830b7'
           assert current.count(helper)==1
           for name,expected in (
-              ('scripts/encrypt_runtime_state_v1.py','fd1d426a1d9fa895c7b2be65652f44ebe4e6f1fe'),
-              ('scripts/extract_runtime_state_v1.py','1b53e75d5f3a8c2a9b285e0a26a2628eac8209da')):
+              ('scripts/p3_shared_state_v1.py','003fb88067e4a616822abc39c0bd5e4a15186d8b'),
+              ('scripts/encrypt_runtime_state_v1.py','2ad1c33b9794ce7db1ee451e4b6867ade9b7382e'),
+              ('scripts/extract_runtime_state_v1.py','255b23a6556bd2f4e3fffe8b34c0a1ac2c7e06a2')):
               assert subprocess.check_output(['git','hash-object','--no-filters','--',name],text=True).strip()==expected,name
           current=current.replace(helper,'.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8',1)
           # Six private checkouts use the existing read credential. Verify the
