@@ -332,7 +332,7 @@ jobs:
       name: g11-drive-deposit-v3
       deployment: false
     cache-mode: read
-    timeout-minutes: 105
+    timeout-minutes: 210
     env:
       CLOCK_DAY: ${{ needs.clock.outputs.day }}
       CLOCK_KIND: ${{ needs.clock.outputs.kind }}
@@ -709,6 +709,7 @@ jobs:
           import secrets
           import stat
           import time
+          from collections import deque
           from urllib.parse import parse_qs, urlsplit
 
           _POST = 'script.google.com'
@@ -716,7 +717,7 @@ jobs:
           _PUT = 'www.googleapis.com'
           _BLOCK = 8 << 20
           _CHUNK = 32 << 20
-          _LIMIT = 5 << 30
+          _LIMIT = 5 << 30  # Historical reference for diagnostics only.
           _MAX_RESPONSE = 65536
 
 
@@ -819,7 +820,7 @@ jobs:
               if span is None:
                   offset = 0
               else:
-                  match = re.fullmatch(r'bytes=0-(0|[1-9][0-9]{0,10})', span)
+                  match = re.fullmatch(r'bytes=0-(0|[1-9][0-9]{0,15})', span)
                   _require(match, 'RANGE')
                   offset = int(match[1]) + 1
               _require(start <= offset <= end and offset < size, 'RANGE_BOUNDS')
@@ -845,8 +846,8 @@ jobs:
 
 
           def _stamp(st):
-              _require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0, 'FILE')
-              _require(st.st_size <= _LIMIT, 'CIPHERTEXT_TOO_LARGE')
+              _require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                       type(st.st_size) is int and 0 < st.st_size < 2**53, 'FILE')
               return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
@@ -856,8 +857,8 @@ jobs:
               size = original[2]
               _require(not test or size <= 64 << 20, 'TEST_SIZE')
               if not test and 10 * size >= 9 * _LIMIT:
-                  print('::warning::G11_DRIVE_CIPHERTEXT_NEAR_LIMIT bytes', size,
-                        'limit_bytes', _LIMIT, 'remaining_bytes', _LIMIT - size, flush=True)
+                  print('::warning::G11_DRIVE_LARGE_CIPHERTEXT bytes', size,
+                        'reference_bytes', _LIMIT, 'above_reference_bytes', max(0, size - _LIMIT), flush=True)
               return original
 
 
@@ -931,11 +932,20 @@ jobs:
                       pos = 0
                   if state != 'done':
                       _require(pos == size or pos % _BLOCK == 0, 'CHECK_ALIGNMENT')
+                      # Receiver permits 128 authenticated requests in a rolling 370 s.
+                      # Keep room for status, begin, finish and nearby searches. Measure
+                      # from responses so a slow block read does not shorten this window.
+                      recent = deque(maxlen=100)
                       while pos < size:
+                          if len(recent) == recent.maxlen:
+                              pause = recent[0] + 371 - time.monotonic()
+                              if pause > 0:
+                                  time.sleep(pause)
                           stable()
                           start = pos // _BLOCK
                           batch = hashes[start:start + 8]
                           checked = rpc(dict(op='check', m=m, offset=pos, hashes=batch))
+                          recent.append(time.monotonic())
                           pos = min(size, pos + len(batch) * _BLOCK)
                           _require(_offset(checked, size) == pos, 'CHECK_OFFSET')
                       stable()
@@ -957,7 +967,7 @@ jobs:
               raise _Hold('TRANSFER_HOLD')
           G11PY
           cd "$RUNNER_TEMP"
-          echo '79b8064b20eda17b1a662f9893b58379c95419e676921e1112b5b9347e091d14  sender.py' | sha256sum -c --status
+          echo '88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py' | sha256sum -c --status
       - name: Prepare inventory.py
         shell: bash
         run: |
@@ -1004,16 +1014,16 @@ jobs:
               r=exact[0]
               date=dt.datetime.fromisoformat
               need(r['key']==key and r['version']==VERSION and r['ref']=='refs/heads/main'
-                   and type(r['id']) is int and r['id']>0 and 0<r['size_in_bytes']<=6<<30
+                   and type(r['id']) is int and r['id']>0 and type(r['size_in_bytes']) is int and 0<r['size_in_bytes']<2**53
                    and date(start)<=date(r['created_at'])<date(end)+dt.timedelta(seconds=1),'generation')
               if interim:
                   c=interim[0]
                   need(c['version']==VERSION and c['ref']==r['ref'] and type(c['id']) is int and c['id']>0
-                       and 0<c['size_in_bytes']<=6<<30 and date(c['created_at'])<date(r['created_at']),'checkpoint')
+                       and type(c['size_in_bytes']) is int and 0<c['size_in_bytes']<2**53 and date(c['created_at'])<date(r['created_at']),'checkpoint')
               return {k:r[k] for k in ('id','ref','key','version','size_in_bytes','created_at')}
           G11PY
           cd "$RUNNER_TEMP"
-          echo '01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py' | sha256sum -c --status
+          echo '7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py' | sha256sum -c --status
       - name: Prepare rescue.py
         shell: bash
         run: |
@@ -1577,7 +1587,7 @@ jobs:
               # Cache packaging is not a measure of ciphertext size. Advisory only.
               if archive*100>=_LIMIT*85:
                   print('::warning::G11_DRIVE_LARGE_CACHE archive_bytes',archive,
-                        'ciphertext_limit_bytes',_LIMIT)
+                        'ciphertext_reference_bytes',_LIMIT)
               minimum=archive*2+400000001
               if free<minimum:
                   print('G11_RUNNER_SPACE required_bytes',minimum,'short_bytes',minimum-free)
@@ -1709,7 +1719,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'f30e8ae8ba44d871d9b6829aadfe6a036defff41173e6cf32a53b6ce00651aa3  backup.py' | sha256sum -c --status
+          echo 'bcd676964105d375debe9152bf6fba191cfedbb859f4e4b36b2b79b4f1995a92  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1731,7 +1741,7 @@ jobs:
         id: exact
         if: steps.candidate.outputs.key != ''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        timeout-minutes: 10
+        timeout-minutes: 25
         with:
           path: .relay-cache/state.tgz.gpg
           key: ${{ steps.candidate.outputs.key }}
@@ -1753,11 +1763,11 @@ jobs:
           (cd "$RUNNER_TEMP" && sha256sum --check --status <<'G11SUM'
           aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
           11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py
-          79b8064b20eda17b1a662f9893b58379c95419e676921e1112b5b9347e091d14  sender.py
-          01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py
+          88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py
+          7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
           0681943fadd3553872a920ed53f951dcb2848bf0d4ce51298553dbefc7ec6ec2  chooser.py
-          f30e8ae8ba44d871d9b6829aadfe6a036defff41173e6cf32a53b6ce00651aa3  backup.py
+          bcd676964105d375debe9152bf6fba191cfedbb859f4e4b36b2b79b4f1995a92  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
