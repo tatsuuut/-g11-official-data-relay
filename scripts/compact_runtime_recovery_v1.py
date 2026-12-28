@@ -198,6 +198,8 @@ def replay(day, base_key):
                 and owner.get('authority_sha256') == state['CRITICAL']['AUTHORITY_SHA256'] == proof['authority_sha256']
                 and owner.get('runtime_source_sha') == state['CRITICAL']['RUNTIME_SOURCE_SHA'] == proof['runtime_source_sha'],
                 'DAILY_AUTHORITY')
+        from live_receipt_v1 import check_target
+        check_target(manifest)
         _protected_base(manifest, owner)
         checkpoint.apply_delta(archive, ROOT, day=day, checkpoint_key=proof['checkpoint_key'], base_cipher=CIPHER)
     # apply_delta commits only after an exact complete target inventory check.

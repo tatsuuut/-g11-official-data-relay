@@ -11,6 +11,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
     "scripts/compact_publication_checkpoint_v1.py",
     "scripts/test_compact_publication_checkpoint_v1.py",
+    "scripts/live_receipt_v1.py",
+    "scripts/test_live_receipt_v1.py",
+    "scripts/test_live_receipt_recovery_v1.py",
     "scripts/compact_runtime_recovery_v1.py",
     "scripts/test_compact_runtime_recovery_v1.py",
     "scripts/test_compact_cancel_recovery_v1.py",
@@ -1092,7 +1095,8 @@ def main() -> int:
         # WILD4 additionally admits the exact pinned read-only alternate market
         # verifier and input union; model, LOCK and learning bodies stay frozen.
         # Date/cache-bound saved MORNING delivery adds transport only; no prediction code.
-        cap = (131_997 if name == ".github/workflows/g11-free-runner.yml" else
+        # Exact bound including the authenticated delivery receipt transport.
+        cap = (136_604 if name == ".github/workflows/g11-free-runner.yml" else
                150_340 if name == ".github/workflows/g11-wild4-shadow-lock-only.yml" else 100_000)
         if path.stat().st_size > cap:
             fail(f"oversized public file: {name}")

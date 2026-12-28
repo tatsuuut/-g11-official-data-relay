@@ -1297,6 +1297,17 @@ jobs:
           }
           P3_WRITER = '6add28b90353759cf26bc574b06661d84fbd16be'
 
+          # Receipt recovery uses an exact P3 cohort. Keep the original sets below.
+          RECEIPT_HELPER = 'scripts/live_receipt_v1.py'
+          RECEIPT_READER = {
+              '.github/workflows/g11-free-runner.yml': '25fa301d2164eb38c8e796f7446ae041ab5d5eae',
+              '.github/workflows/g11-morning-rescue.yml': 'fca183f447dcbe463e9aef8e16a2111b437cc93f',
+              RECEIPT_HELPER: '52304912fbbe5ee9adc297c8eb7eacf777a0dad8',
+              'scripts/compact_publication_checkpoint_v1.py': '7c173ad5cf618d90a2012db705db35e0ba4b2d0d',
+              'scripts/compact_runtime_recovery_v1.py': '8b7a305138f7e7783806ec865cdbd49f56e55142',
+          }
+          RECEIPT_WRITER = 'e527336596eb4da182d10ebcd8ef43d7c7543822'
+
           class _Unreviewed(RuntimeError):
               """Only a complete, well-formed but unregistered source version."""
 
@@ -1306,7 +1317,11 @@ jobs:
               obj=json.loads(query(BASE+'git/trees/'+commit+'?recursive=1'))
               _require(obj['truncated'] is False, 'INCOMPLETE_TREE')
               alternate=reader=writer=None
-              if (pins.get(REUSE_RUNNER)==BLOBS[REUSE_RUNNER] and
+              if (pins in (BLOBS,{**BLOBS,**DELAYED_PINS},{**BLOBS,**rescue.PINS}) and
+                      any(i['path']==RECEIPT_HELPER for i in obj['tree'])):
+                  pins={**pins,**COMPACT_PINS,**P3_STATE_PINS,**RECEIPT_READER}
+                  writer={**pins,REUSE_RUNNER:RECEIPT_WRITER}
+              elif (pins.get(REUSE_RUNNER)==BLOBS[REUSE_RUNNER] and
                       'scripts/critical_saved_publication_v1.py' not in pins and
                       any(i['path']==REUSE_RUNNER and i.get('sha') in (COMPACT_PINS[REUSE_RUNNER],P3_WRITER)
                           for i in obj['tree'])):
@@ -1317,7 +1332,7 @@ jobs:
               found={}
               for item in obj['tree']:
                   name=item['path']
-                  if name in pins or (REUSE_RUNNER in pins and name in (REUSE_HELPER,P3_HELPER)):
+                  if name in pins or (REUSE_RUNNER in pins and name in (REUSE_HELPER,P3_HELPER,RECEIPT_HELPER)):
                       _require(name not in found and item['type']=='blob' and item['mode']=='100644',
                                'UNEXPECTED_BLOB')
                       _require(pin(item['sha'],40),'REVIEW_RELAY_CHANGES')
@@ -1500,7 +1515,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '124d18250f4d5bd94b3e0f30ffe5b762b78da43de344518a36821c6a8c34c7e8  chooser.py' | sha256sum -c --status
+          echo '7bba92f5d942ced439fe644cd10062631a081a418cad9886473115e43679ef44  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1798,7 +1813,7 @@ jobs:
           88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py
           7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          124d18250f4d5bd94b3e0f30ffe5b762b78da43de344518a36821c6a8c34c7e8  chooser.py
+          7bba92f5d942ced439fe644cd10062631a081a418cad9886473115e43679ef44  chooser.py
           0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py
           G11SUM
           )

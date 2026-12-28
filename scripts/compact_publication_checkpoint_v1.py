@@ -83,10 +83,15 @@ def restore(day, base_key):
     (OUT / 'authenticated-base.json').unlink(missing_ok=True)
     root.mkdir(exist_ok=True)
     if not cipher.is_file():
+        if os.environ.get('G11_RECEIPT_READER') == '1':
+            from live_receipt_v1 import guard_latest
+            guard_latest('')
         return
     archive = Path(os.environ['RUNNER_TEMP']) / 'g11-relay-state.tgz'
     decrypt(cipher, archive)
     extract_complete_state(archive, root, inventory_path=OUT / 'base-inventory.json')
+    from live_receipt_v1 import workflow_restore
+    workflow_restore(base_key)
     metadata_path = root / 'relay-state.json'
     if metadata_path.is_file():
         metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
@@ -146,6 +151,8 @@ def verify_manifest(manifest, archive, *, root, cipher, ready, base, result):
             and owner['authority_sha256'] == base['authority_sha256']
             and owner['runtime_source_sha'] == base['runtime_source_sha'], 'AUTHORITY_CHANGED')
     from compact_runtime_recovery_v1 import _protected_base
+    from live_receipt_v1 import check_target
+    check_target(manifest)
     _protected_base(manifest, owner, root=root)
     state = json.loads((root / 'relay-state.json').read_bytes())
     gate = state.get('CRITICAL', {})
