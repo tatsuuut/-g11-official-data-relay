@@ -86,6 +86,12 @@ class StateRestoreTests(unittest.TestCase):
         self.assertEqual(snapshot(old), snapshot(self.dest))
         self.assertEqual(snapshot(source), snapshot(self.dest))
 
+    def test_stream_boundaries_preserve_odd_sized_members_and_footer(self):
+        data = {str(n): os.urandom(n) for n in (0, 65535, 65537, 262143, 262145, 1048577)}
+        self.archive_members([self.member(key, value) for key, value in data.items()])
+        restore.extract_complete_state(self.archive, self.dest)
+        self.assertEqual(data, {p.name: p.read_bytes() for p in self.dest.iterdir()})
+
     def test_late_unsafe_member_leaves_destination_empty(self):
         for name, kind in [('../escape', tarfile.REGTYPE), ('/escape', tarfile.REGTYPE),
                            ('link', tarfile.SYMTYPE), ('hard', tarfile.LNKTYPE),

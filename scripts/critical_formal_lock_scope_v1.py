@@ -123,6 +123,96 @@ def complete_from_venue(artifact, prediction, acquisition, prior_v53):
         return prediction
 
 
+# Only this reviewed full-tree reader is eligible. Unknown versions retain
+# their original I/O. Never reuse an earlier digest or trust file metadata.
+TREE_READER_SHA = '0794fc8784bdb4193c1ae1c6a83e2fc353e09ab16b627c83e91607a6893da4e4'
+
+
+def _ordered_tree(root, prefix=''):
+    import os
+    # Match sorted POSIX Path tuples, including directory-name prefixes.
+    with os.scandir(root) as entries:
+        children = sorted(entries, key=lambda entry: entry.name)
+    for entry in children:
+        name = prefix + entry.name
+        if entry.is_dir(follow_symlinks=False):
+            yield from _ordered_tree(entry.path, name + '/')
+        elif entry.is_file(follow_symlinks=False):
+            yield entry.path, name.encode(), entry.stat(follow_symlinks=False)
+
+
+def _tree_batches(root):
+    limit = 2 * 1024 * 1024
+    batch, used = [], 0
+    for filename, name, info in _ordered_tree(root):
+        for offset in range(0, max(1, info.st_size), limit):
+            amount = min(info.st_size - offset, limit)
+            if batch and (used + amount > limit or len(batch) >= 64):
+                yield batch
+                batch, used = [], 0
+            batch.append((filename, name, info, offset, amount))
+            used += amount
+    if batch:
+        yield batch
+
+
+def _file_version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _read_tree_batch(batch):
+    import os
+    parts = []
+    for filename, name, info, offset, amount in batch:
+        fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            version = _file_version(info)
+            if _file_version(os.fstat(fd)) != version:
+                raise ValueError('CRITICAL_STORE_ADVANCED')
+            data = os.pread(fd, amount, offset)
+            if len(data) != amount or _file_version(os.fstat(fd)) != version:
+                raise ValueError('CRITICAL_STORE_ADVANCED')
+        finally:
+            os.close(fd)
+        if offset == 0:
+            parts.extend((len(name).to_bytes(8, 'big'), name))
+        parts.append(data)
+    return parts
+
+
+def ordered_store_digest(root):
+    """Read ahead at most eight 2-MiB batches. One SHA-256 consumes every byte in order."""
+    from concurrent.futures import ThreadPoolExecutor
+    from collections import deque
+    import time
+    start = time.monotonic()
+    pending = deque()
+    digest = hashlib.sha256()
+
+    def consume():
+        for chunk in pending.popleft().result():
+            digest.update(chunk)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for batch in _tree_batches(root):
+            pending.append(pool.submit(_read_tree_batch, batch))
+            if len(pending) == 8:
+                consume()
+        while pending:
+            consume()
+    print('G11_CRITICAL_STORE_DIGEST_SECONDS=' + str(round(time.monotonic() - start, 3)), flush=True)
+    return digest.hexdigest()
+
+
+def _reviewed_tree_reader(day, original):
+    if day < '2026-12-28':
+        return False
+    try:
+        return hashlib.sha256(inspect.getsource(original).encode()).hexdigest() == TREE_READER_SHA
+    except (OSError, TypeError):
+        return False
+
+
 @contextmanager
 def formal_lock_scope(day):
     if date.fromisoformat(day) < EFFECTIVE_FROM:
@@ -154,6 +244,8 @@ def formal_lock_scope(day):
     # affect the compiled run function.
     substitutions = [(before, after)]
     additions = {'_missing_formal_locks': missing_formal_locks, 'capture': capture}
+    if _reviewed_tree_reader(day, getattr(critical, '_tree_sha', None)):
+        additions['_tree_sha'] = ordered_store_digest
     if day == '2026-11-20':
         native = '        prediction = CanonicalRunner(artifact).run_due_predeadline_predictions()'
         substitutions.append((native, native + '\n        prediction = _complete_from_venue(artifact, prediction, acquisition, prior_v53)'))

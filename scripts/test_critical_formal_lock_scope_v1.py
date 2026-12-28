@@ -59,6 +59,62 @@ class ScopeTests(unittest.TestCase):
                 self.missing(value)
 
 
+class OrderedStoreTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = Path(temp.name)
+
+    def reference(self):
+        # Same framing as the independent WILD4 early-checkpoint verification.
+        digest = hashlib.sha256()
+        for path in sorted(p for p in self.store.rglob('*') if p.is_file() and not p.is_symlink()):
+            name = path.relative_to(self.store).as_posix().encode()
+            digest.update(len(name).to_bytes(8, 'big'))
+            digest.update(name)
+            digest.update(path.read_bytes())
+        return digest.hexdigest()
+
+    def test_complete_order_multi_batch_empty_unicode_hidden_and_links(self):
+        self.assertEqual(scope.ordered_store_digest(self.store), self.reference())
+        for n in range(610):
+            file = self.store / 'a' / str(n)
+            file.parent.mkdir(exist_ok=True)
+            file.write_bytes(n.to_bytes(3, 'little'))
+        (self.store / 'a.txt').write_bytes(b'')
+        (self.store / '日').write_bytes(b'\x00\xff' * 2200001)
+        (self.store / '.hidden').write_text('visible')
+        (self.store / 'link').symlink_to(self.store / 'a.txt')
+        (self.store / 'recursive').symlink_to(self.store)
+        self.assertEqual(scope.ordered_store_digest(self.store), self.reference())
+        before = self.reference()
+        (self.store / 'a' / '110').write_bytes(b'XYZ')
+        self.assertNotEqual(before, scope.ordered_store_digest(self.store))
+        self.assertEqual(scope.ordered_store_digest(self.store), self.reference())
+
+    def test_short_or_changed_file_cannot_supply_a_tree_digest(self):
+        path = self.store / 'part'
+        path.write_bytes(b'hello')
+        first = next(scope._tree_batches(self.store))
+        path.write_bytes(b'h')
+        with self.assertRaisesRegex(ValueError, 'CRITICAL_STORE_ADVANCED'):
+            scope._read_tree_batch(first)
+        with patch.object(os, 'pread', return_value=b''):
+            with self.assertRaisesRegex(ValueError, 'CRITICAL_STORE_ADVANCED'):
+                scope.ordered_store_digest(self.store)
+        with patch.object(os, 'pread', side_effect=OSError('read failed')):
+            with self.assertRaisesRegex(OSError, 'read failed'):
+                scope.ordered_store_digest(self.store)
+
+    def test_unknown_or_older_source_keeps_original_reader(self):
+        self.assertFalse(scope._reviewed_tree_reader('2026-12-28', self.reference))
+        self.assertFalse(scope._reviewed_tree_reader('2026-12-28', None))
+        source = hashlib.sha256(inspect.getsource(self.reference).encode()).hexdigest()
+        with patch.object(scope, 'TREE_READER_SHA', source):
+            self.assertFalse(scope._reviewed_tree_reader('2026-12-27', self.reference))
+            self.assertTrue(scope._reviewed_tree_reader('2026-12-28', self.reference))
+
+
 class FrozenCriticalIntegrationTests(unittest.TestCase):
     def modules(self):
         try:
@@ -205,4 +261,3 @@ class FrozenCriticalIntegrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-

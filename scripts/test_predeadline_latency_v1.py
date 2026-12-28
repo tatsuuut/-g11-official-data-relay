@@ -372,6 +372,66 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('gh workflow run g11-free-runner.yml', step)
 
 
+class CompleteInventoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / '履歴' / '.empty').mkdir(parents=True)
+        (self.root / '履歴' / 'small').write_bytes(b'immutable')
+        for i in range(4):
+            (self.root / str(i)).write_bytes(bytes([i]) * (1024 * 1024 + i))
+        (self.root / '2').chmod(0o600)
+
+    def legacy(self):
+        import stat
+        files, dirs = {}, {}
+        for path in sorted(self.root.rglob('*')):
+            info = path.lstat()
+            name = path.relative_to(self.root).as_posix()
+            if path.is_dir():
+                dirs[name] = stat.S_IMODE(info.st_mode)
+            else:
+                files[name] = {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                               'size': info.st_size, 'mode': stat.S_IMODE(info.st_mode)}
+        return {'files': files, 'directories': dirs}
+
+    def test_serial_parallel_and_unavailable_threads_match_the_original_canonical_inventory(self):
+        expected = archive.canonical(self.legacy())
+        for n in (1, 4, None):
+            with self.subTest(cpus=n), patch.object(archive.os, 'cpu_count', return_value=n):
+                got = archive.snapshot_state(self.root)
+                self.assertEqual(expected, archive.canonical(archive.validate_inventory(got)))
+        with patch.object(archive.os, 'cpu_count', return_value=4), \
+                patch.object(archive.ThreadPoolExecutor, 'submit', side_effect=RuntimeError('thread limit')):
+            self.assertEqual(expected, archive.canonical(archive.snapshot_state(self.root)))
+
+    def test_parallel_read_error_and_concurrent_write_are_not_suppressed(self):
+        sha = archive.file_sha
+        def read(path):
+            if Path(path).name == '2':
+                if fail:
+                    raise OSError('read failed')
+                Path(path).write_bytes(b'changed')
+            return sha(path)
+        for fail, error in ((True, OSError), (False, ValueError)):
+            with self.subTest(fail=fail), patch.object(archive.os, 'cpu_count', return_value=4), \
+                    patch.object(archive, 'file_sha', side_effect=read), self.assertRaises(error):
+                archive.snapshot_state(self.root)
+
+    def test_invalid_members_conflicting_types_and_missing_ancestors_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'PARENT'):
+            archive.validate_inventory({'files': {}, 'directories': {'a/b': 0o700, 'a/b/c': 0o700}})
+        for name in ('', '.', '..', '/', '/a', '//a', 'a//b', 'a/', 'a/.', 'a/../b', 'a\\b'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'PATH'):
+                archive.validate_inventory({'files': {}, 'directories': {'a': 0o700, name: 0o700}})
+        with self.assertRaisesRegex(ValueError, 'TYPE_CONFLICT'):
+            archive.validate_inventory({'files': {'a': {}}, 'directories': {'a': 0o700}})
+        (self.root / 'alias').symlink_to(self.root / '履歴')
+        with self.assertRaisesRegex(ValueError, 'FILE_TYPE'):
+            archive.snapshot_state(self.root)
+
+
 class CompleteDeltaTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)

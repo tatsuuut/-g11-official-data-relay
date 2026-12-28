@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import io
@@ -32,24 +33,62 @@ def canonical(value):
 
 def file_sha(path):
     digest = hashlib.sha256()
-    with Path(path).open('rb') as source:
+    with open(path, 'rb') as source:
         for block in iter(lambda: source.read(1024 * 1024), b''):
             digest.update(block)
     return digest.hexdigest()
 
 
 def snapshot_state(root):
+    """Hash every file on each pass, with bounded parallel reads of large files."""
     root = Path(root)
     require(root.is_dir() and not root.is_symlink(), 'ROOT')
     files, directories = {}, {}
-    for path in sorted(root.rglob('*')):
-        info = path.lstat()
-        name = path.relative_to(root).as_posix()
-        require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode), 'FILE_TYPE')
-        if stat.S_ISREG(info.st_mode):
-            files[name] = {'sha256': file_sha(path), 'size': info.st_size, 'mode': stat.S_IMODE(info.st_mode)}
-        else:
-            directories[name] = stat.S_IMODE(info.st_mode)
+    pending, large = [(os.fspath(root), '')], []
+    # Do not construct and sort a Path object for every saved entry. Directory
+    # errors propagate, and no link is followed when classifying a member.
+    while pending:
+        folder, prefix = pending.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                name, mode = prefix + entry.name, stat.S_IMODE(info.st_mode)
+                require(name not in files and name not in directories, 'TYPE_CONFLICT')
+                if stat.S_ISDIR(info.st_mode):
+                    directories[name] = mode
+                    pending.append((entry.path, name + '/'))
+                else:
+                    require(stat.S_ISREG(info.st_mode), 'FILE_TYPE')
+                    item = files[name] = {'sha256': None, 'size': info.st_size, 'mode': mode}
+                    if info.st_size >= 1024 * 1024:
+                        large.append((entry.path, item, info))
+                    else:
+                        item['sha256'] = file_sha(entry.path)
+
+    def hash_large(row):
+        path, item, before = row
+        require(os.path.samestat(before, os.lstat(path)), 'SOURCE_ADVANCED')
+        digest = file_sha(path)
+        after = os.lstat(path)
+        require(os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns
+                and before.st_size == after.st_size, 'SOURCE_ADVANCED')
+        item['sha256'] = digest
+
+    workers = min(3, os.cpu_count() or 1, len(large))
+    jobs = []
+    if workers > 1:
+        large.sort(key=lambda row: -row[2].st_size)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for row in large:
+                try:
+                    jobs.append(pool.submit(hash_large, row))
+                except (OSError, RuntimeError):
+                    # A runner without spare threads can read the rest serially.
+                    break
+            for job in jobs:
+                job.result()  # Never suppress a worker read or integrity failure.
+    for row in large[len(jobs):]:
+        hash_large(row)
     return {'files': files, 'directories': directories}
 
 
@@ -155,11 +194,14 @@ def validate_inventory(value):
     files, dirs = value['files'], value['directories']
     require(isinstance(files, dict) and isinstance(dirs, dict) and 0 < len(files) + len(dirs) <= 250000, 'INVENTORY_SIZE')
     require(not set(files) & set(dirs), 'TYPE_CONFLICT')
-    for name in files.keys() | dirs.keys():
-        path = PurePosixPath(name)
-        require(isinstance(name, str) and path.parts and str(path) == name and not path.is_absolute()
-                and '..' not in path.parts and '\\' not in name, 'PATH')
-        require(all(str(parent) in dirs for parent in path.parents if str(parent) != '.'), 'PARENT')
+    # All directories are themselves checked. Requiring each direct parent
+    # therefore proves the whole chain without repeatedly rebuilding ancestors.
+    for collection in (files, dirs):
+        for name in collection:
+            require(isinstance(name, str) and '\\' not in name
+                    and not {'', '.', '..'}.intersection(name.split('/')), 'PATH')
+            parent = name.rpartition('/')[0]
+            require(not parent or parent in dirs, 'PARENT')
     for name, item in files.items():
         require(isinstance(item, dict) and set(item) == {'sha256', 'size', 'mode'}
                 and isinstance(item['sha256'], str) and re.fullmatch('[a-f0-9]{64}', item['sha256'])
