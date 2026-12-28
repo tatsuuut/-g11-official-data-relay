@@ -1,0 +1,312 @@
+name: NIGHT offline immutable recovery check 01
+on:
+  push:
+    branches: [codex/g11-night-offline-52289728992-01]
+    paths: [.github/workflows/g11-night-offline-proof.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: >-
+      github.repository_id == '1367703708' && github.actor_id == '320783670' &&
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      github.ref == 'refs/heads/codex/g11-night-offline-52289728992-01' && github.run_attempt == 1 &&
+      github.repository_owner_id == '320783670' && github.event.before == '0d756296e6fb2c363797905da3bc840ac960187b' &&
+      github.event.head_commit.message == 'Check one final NIGHT offline in a disposable runner for 52289728992 (01)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    cache-mode: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '0d756296e6fb2c363797905da3bc840ac960187b'
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/p3_shared_state_v1.py
+            /scripts/extract_runtime_state_v1.py
+            /scripts/encrypt_runtime_state_v1.py
+            /scripts/daily_runtime_bootstrap_v1.py
+            /scripts/daily_predeadline_authority_recovery_v1.py
+      - name: Prepare disposable area
+        run: |
+          set -euo pipefail
+          test -z "${RUNNER_DEBUG:-}"
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/trial"
+          test -d scripts
+          lab="$RUNNER_TEMP/trial"
+          sha256sum -c --status <<'PINFILES'
+          72c25ef41963fb89690930bfd282ee3e702055468708e24131aa15c3e37ce401  scripts/p3_shared_state_v1.py
+          70cb4bf164d3f47396e034db149863b0a72bd4b531b29e28ae7ea1868f44635a  scripts/extract_runtime_state_v1.py
+          2f3f28ee5add2cb285adf32f3747c2b9ed41918862b9e111d456e3138f376e7a  scripts/encrypt_runtime_state_v1.py
+          b8e01d0d459db48162b1ca0264a0ce0bb75e925f35f198039562ba17f3996fe3  scripts/daily_runtime_bootstrap_v1.py
+          8f80939630c5ea241e012bb6107366460896e44729305df8ff637a6b868de69f  scripts/daily_predeadline_authority_recovery_v1.py
+          PINFILES
+          cp -- scripts/p3_shared_state_v1.py scripts/extract_runtime_state_v1.py scripts/encrypt_runtime_state_v1.py scripts/daily_runtime_bootstrap_v1.py scripts/daily_predeadline_authority_recovery_v1.py "$lab/"
+          cat > "$lab/check.py" <<'READONLY'
+          """Run the isolated suite in a disposable tree. No access to network sockets."""
+          import ctypes,errno,os,pathlib,shutil,socket,subprocess,sys,tempfile
+
+          def restrict():
+              # Constrain only this test process and descendants. Changes end at process exit.
+              lib=ctypes.CDLL('libseccomp.so.2')
+              lib.seccomp_init.restype=ctypes.c_void_p
+              ctx=ctypes.c_void_p(lib.seccomp_init(0x7fff0000))
+              if not ctx:raise RuntimeError('seccomp initialization failed')
+              try:
+                  for name in (b'socket',b'connect',b'bind',b'listen',b'accept',b'accept4'):
+                      n=lib.seccomp_syscall_resolve_name(name)
+                      if n<0 or lib.seccomp_rule_add(ctx,0x50000|errno.EPERM,n,0):raise RuntimeError('cannot restrict socket I/O')
+                  if lib.seccomp_load(ctx):raise RuntimeError('isolation failed')
+              finally:lib.seccomp_release(ctx)
+              for af in (socket.AF_INET,socket.AF_INET6):
+                  try:socket.socket(af,socket.SOCK_STREAM)
+                  except PermissionError:continue
+                  raise RuntimeError('socket creation was not blocked')
+              print('ISOLATED Linux seccomp active. IPv4/IPv6 socket creation denied.',flush=True)
+
+          """One isolated, read-only comparison of the final NIGHT checkpoint. No promotion."""
+          import os, sys, shutil, hashlib, tempfile, secrets, json, subprocess, tarfile
+          import contextlib,io,stat
+          from pathlib import Path
+          base=Path(__file__).resolve().parent
+          source=Path(sys.argv[1]).absolute()
+          day='2026-12-28'
+          stage='startup'
+
+          def require(ok):
+              if not ok: raise ValueError()
+
+          def event(tag,**fields):
+              print('NIGHT_OFFLINE_'+tag, json.dumps(fields,sort_keys=True),flush=True)
+
+          def digest(b):
+              return hashlib.sha256(b).hexdigest()
+
+          def sha(path):
+              with path.open('rb') as f:
+                  return hashlib.file_digest(f,'sha256').hexdigest()
+
+          def pinned(value,expected):
+              require(digest(value.encode())==expected)
+
+          def decrypt(infile,path,fd):
+              cmd=['/usr/bin/gpg','--no-options','--no-autostart','--no-symkey-cache','--no-auto-key-retrieve',
+                   '--batch','--pinentry-mode','loopback','--passphrase-fd',str(fd),'--status-fd','1',
+                   '--output',str(path),'--decrypt',str(infile)]
+              ok=subprocess.run(cmd,pass_fds=(fd,),capture_output=True,stdin=subprocess.DEVNULL)
+              require(ok.returncode==0)
+              lines=ok.stdout.splitlines()
+              info,=[line.split() for line in lines if line.startswith(b'[GNUPG:] DECRYPTION_INFO ')]
+              require(lines.count(b'[GNUPG:] DECRYPTION_OKAY')==1 and info[3]==b'9' and
+                      (b'[GNUPG:] GOODMDC' in lines or len(info)>4 and int(info[4])>0))
+              return 'AEAD' if len(info)>4 and int(info[4])>0 else 'MDC'
+
+          def unpack(archive,root,second):
+              output=io.StringIO()
+              with contextlib.redirect_stdout(output):
+                  extract_complete_state(archive,root,decompressor='python')
+              log=output.getvalue()
+              require('G11_COMPLETE_STATE_EXTRACT=PASS' in log)
+              if second:
+                  require('G11_SHARED_P3_RESTORED DAYS=16 FILES=96' in log)
+              else:
+                  require('MEMBERS=75213 ' in log)
+              require(not (root/p3.INDEX).exists())
+              require(all(p.lstat().st_nlink==1 for p in root.rglob('*') if not p.is_dir()))
+              archive.unlink()
+
+          def runtime(root,work):
+              global stage
+              stage='authority'
+              folder=root/'daily-runtime'/day
+              raw=json.loads((folder/'authority.json').read_bytes())
+              a=dict(raw)
+              owner=a.pop('authority_sha256')
+              require(owner==digest(boot.canonical(a)))
+              pinned(owner,'7e93aa39f5c125ff6dcb8d48e8f63d0400fc089dfa58b2ef284822d500506eb7')
+              h=a['source_archive_sha256']
+              require(a['source_archive']=='source-'+h+'.tgz' and len(h)==64 and h.isalnum())
+              archive=folder/a['source_archive']
+              require(sha(archive)==h)
+              seen=set()
+              with tarfile.open(archive,'r:gz') as tf:
+                  for f in tf:
+                      path=Path(f.name)
+                      require(f.isfile() and not path.is_absolute() and '..' not in path.parts and
+                              path.as_posix()==f.name and f.name not in seen)
+                      seen.add(f.name)
+                      with tf.extractfile(f) as stream:
+                          require(hashlib.file_digest(stream,'sha256').hexdigest()==a['source_files'][f.name])
+              require(seen==set(a['source_files']))
+              pinned(a['source_files'][boot.MODULE_PATH],'0c2b1697c1cc7becd81cfcbd7e8b2a685365329a87c0d2b5915d7d8c558fd384')
+              stage='offline_prepare'
+              source_root=work/'source'
+              options=boot.prepare(root,day,'night',source_root)
+              require(options==dict(checkout_candidate='false',frozen='true',
+                             source_sha=a['runtime_source_sha'],authority_sha256=owner))
+              native=boot.retained_module(root,day)
+              require(native.verify_runtime(root,day,source_root)==raw)
+              event('SOURCE',source_files=len(seen),model_assets=len(a['model_files']),checkout=False)
+              stage='locked_results'
+              dest=work/'review.json'
+              cp=native.emit_checkpoint(root,day,dest)
+              pinned(cp['checkpoint_sha256'],'0fd0b15653f04576262c5dc16901be00381727f3741ef479fdb138e835b59f40')
+              pinned(sha(dest),'af1e2b2bf977fe59ff3aaebad9bb069e23c7a042fd2b97f873552848ef017439')
+              require(cp['feed_sha256']==sha(dest) and cp['authority_sha256']==owner)
+              feed=json.loads(dest.read_bytes())
+              require(feed['operational_date_jst']==day and feed['status']=='PASS' and feed['stage']=='NIGHT')
+              require(cp['races']==cp['results']==feed['counts']['races']==feed['counts']['results']==180
+                      and feed['counts']['pending']==0 and len(feed['races'])==180
+                      and len({r['key'] for r in feed['races']})==180)
+              require(feed['daily_runtime']==native.feed_binding(raw,'NIGHT'))
+              native.verify_finance(feed)
+              locks=[len(native.verify_locks(root,day,key,exact=True)) for key in ['MORNING','PREDEADLINE']]
+              require(min(locks)>0)
+              event('RESULTS',races=180,pending=0,locked=locks,finance=True,export_match=True)
+              stage='assets'
+              assets=a['model_files']
+              seeds=[k for k,v in assets.items() if digest(v.encode())=='3bb38bd547bb757a9ce98b992b74dcc5b2ce254c48cb9b258361614095493e35']
+              require(len(seeds)>0 and all(sha(root/'store'/k)==assets[k] for k in seeds))
+              release,=[path for path in source_root.rglob('release.json')
+                        if digest(path.relative_to(source_root).as_posix().encode())=='6272da6e9bf7aa88d08e1b6b41e91959336e50fd20d570c38e8889ad6637e869']
+              content=json.loads(release.read_bytes())
+              pinned(content['CONTENT_SHA256'],'eb2671d7bc871ca893d3f8639e43e803a41121087d4226e5f66da25740e6a56f')
+              require(content.pop('CONTENT_SHA256')==digest(boot.canonical(content)))
+              require(len(content['MODELS'])==6 and len(seeds)==1 and content['RACER_HISTORY_SEED_SHA256']==assets[seeds[0]])
+              parent=Path(seeds[0]).parent
+              observed={}
+              for k,v in assets.items():
+                  path=Path(k)
+                  if parent not in path.parents or path.suffix!='.cbm':
+                      continue
+                  pos=path.relative_to(parent)
+                  if len(pos.parts)!=3: continue
+                  group='_'.join(pos.parts[:2])
+                  require(group not in observed and sha(root/'store'/k)==v)
+                  observed[group]=v
+                  for entry in ('registry-entry.json','calibration.json'):
+                      target=pos.with_name(entry)
+                      require(sha(release.parent/target)==sha(root/'store'/parent/target))
+              require(content['MODELS']==observed)
+              event('ASSETS',six_models=True,seed_in_store=True,seed_in_source=any(
+                    (release.parent/Path(key).name).is_file() for key in seeds))
+              stage='p3'
+              for k,v in p3.check_day(root,day).items():
+                  p3.verified_file(root/p3.ROOT/day/k,v)
+
+          def run():
+              global stage,ck,boot,p3,extract_complete_state
+              require(__debug__ and sys.flags.isolated and sys.flags.dont_write_bytecode and sys.flags.no_site)
+              os.umask(0o077)
+              os.set_inheritable(3,False)
+              require(os.environ.get('HOME')==str(base) and os.environ.get('TMPDIR')==str(base))
+              home=base/'gnupg'
+              home.mkdir(mode=0o700)
+              os.environ['GNUPGHOME']=str(home)
+              restrict()
+              stage='input'
+              require(source.is_file() and not source.is_symlink() and source.stat().st_size==4735462665)
+              pinned(sha(source),'8509958c736850880f1f5e475fc3c77c08d309c03f807d081e367065f859dd4f')
+              require(shutil.disk_usage(base).free>22000000000)
+              stage='auth'
+              archive=base/'one.tgz'
+              try: auth=decrypt(source,archive,3)
+              finally: os.close(3)
+              event('AUTH',encrypted_bytes=source.stat().st_size,authenticated=auth)
+              sys.path.insert(0,str(base))
+              import encrypt_runtime_state_v1 as ck
+              import daily_runtime_bootstrap_v1 as boot
+              import p3_shared_state_v1 as p3
+              from extract_runtime_state_v1 import extract_complete_state
+              (home/'gpg.conf').write_text('no-autostart\nno-symkey-cache\ns2k-count 65011712\n')
+              key=secrets.token_hex(32).encode()+b'\n'
+              packed=base/'compare.gpg'
+              with tempfile.TemporaryDirectory(dir=base) as first:
+                  work=Path(first)
+                  stage='extract'
+                  root=work/'NIGHT_REVIEW_ONLY'
+                  unpack(archive,root,False)
+                  ref=ck.snapshot_state(root)
+                  count=len(ref['files'])
+                  dirs=len(ref['directories'])
+                  event('INVENTORY',files=count,directories=dirs,bytes=sum(v['size'] for v in ref['files'].values()))
+                  runtime(root,work)
+                  stage='inventory_check'
+                  require(ck.snapshot_state(root)==ref)
+                  event('BOOTSTRAP_PASS',immutable=True,operations=False)
+                  stage='compare'
+                  require(shutil.disk_usage(base).free>6500000000)
+                  for shared in (False,True):
+                      out=packed if shared else work/'baseline.gpg'
+                      buf=io.StringIO()
+                      with ck.secret_pipe(key) as fd, contextlib.redirect_stdout(buf):
+                          ck.encrypt(root,out,passphrase_fd=fd,mode='ocb',shared_day=day if shared else '')
+                      if shared:
+                          require('G11_SHARED_P3_WRITTEN DAYS=16 FILES=96 BYTES=1418958608' in buf.getvalue())
+                      else:
+                          previous=out.stat().st_size
+                          out.unlink()
+                          event('BASELINE',bytes=previous)
+                  current=packed.stat().st_size
+                  require(ck.snapshot_state(root)==ref)
+                  event('PACKED',bytes=current,days=16,files=96)
+              with tempfile.TemporaryDirectory(dir=base) as second:
+                  work=Path(second)
+                  stage='rehydrate'
+                  with ck.secret_pipe(key) as fd:
+                      decrypt(packed,archive,fd)
+                  root=work/'NIGHT_REVIEW_ONLY'
+                  unpack(archive,root,True)
+                  stage='compare_restored'
+                  require(ck.snapshot_state(root)==ref)
+                  runtime(root,work)
+                  require(ck.snapshot_state(root)==ref)
+                  event('RESTORED_PASS',files=count,directories=dirs,standard=previous,shared=current,
+                        saved=previous-current,operations=False,retirement=False)
+
+          if __name__=='__main__':
+              try:
+                  run()
+              except BaseException:
+                  event('HOLD',stage=stage)
+                  raise SystemExit(1)
+          READONLY
+      - name: Read exact final checkpoint
+        id: rfinal
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: 'g11-state-v4-published-2026-12-28-52289728992'
+          path: .relay-cache/state.tgz.gpg
+          fail-on-cache-miss: true
+      - name: Verify origin and exact primary key
+        env:
+          HIT: ${{ steps.rfinal.outputs.cache-hit }}
+          MATCH: ${{ steps.rfinal.outputs.cache-matched-key }}
+          PRIMARY: ${{ steps.rfinal.outputs.cache-primary-key }}
+        run: |
+          set -euo pipefail
+          want='g11-state-v4-published-2026-12-28-52289728992'
+          test -z "${RUNNER_DEBUG:-}"
+          test "$HIT" = true
+          test "$MATCH" = "$want"
+          test "$PRIMARY" = "$want"
+          file='.relay-cache/state.tgz.gpg'
+          test ! -L .relay-cache
+          test -f "$file"
+          test ! -L "$file"
+          test "$(stat -c %s "$file")" = '4735462665'
+          test "$(sha256sum "$file" | cut -d' ' -f1 | tr -d '\n' | sha256sum | cut -d' ' -f1)" = '8509958c736850880f1f5e475fc3c77c08d309c03f807d081e367065f859dd4f'
+      - name: Offline source, locked records and single archive comparison
+        env:
+          MATERIAL: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+        run: |
+          set -euo pipefail
+          test -z "${RUNNER_DEBUG:-}"
+          umask 077
+          test -n "$MATERIAL"
+          lab="$RUNNER_TEMP/trial"
+          exec 3<<<"$MATERIAL"
+          unset MATERIAL
+          exec /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$lab" TMPDIR="$lab" /usr/bin/python3 -IBS "$lab/check.py" "$PWD/.relay-cache/state.tgz.gpg" 2>/dev/null
