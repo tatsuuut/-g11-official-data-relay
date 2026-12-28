@@ -28,7 +28,10 @@ jobs:
       github.repository_id == '1367703708' && github.repository_owner_id == '320783670' &&
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       vars.G11_DRIVE_ENABLED == '1' &&
-      ((github.event_name == 'push' && github.actor_id == '320783670') ||
+      ((github.event_name == 'push' && github.actor_id == '320783670' &&
+        (startsWith(github.event.head_commit.message, '[g11-morning-start] ') ||
+         startsWith(github.event.head_commit.message, '[g11-morning-wake] ') ||
+         startsWith(github.event.head_commit.message, '[g11-drive-once] '))) ||
        (github.event_name == 'workflow_run' && github.event.workflow_run.workflow_id == 357927561 &&
         github.event.workflow_run.path == '.github/workflows/g11-explicit-night-dispatcher.yml' &&
         github.event.workflow_run.head_repository.id == 1367703708 &&
