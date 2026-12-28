@@ -1,6 +1,10 @@
 name: G11 encrypted Drive backup
 run-name: G11 Drive ${{ github.event_name == 'workflow_dispatch' && 'isolated test' || 'backup' }}
 on:
+  # Single owner update for the 2026-12-28 DAY window. No dispatch inputs.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/g11-drive-deposit-v3.yml']
   workflow_dispatch:
   workflow_run:
     workflows: ["runtime sync", "G11 morning rescue"]
@@ -29,6 +33,11 @@ jobs:
         (github.event_name == 'workflow_dispatch' && github.actor_id == '320783670') ||
         (vars.G11_DRIVE_ENABLED == '1' && (
           github.event_name == 'schedule' ||
+          (github.event_name == 'push' &&
+           github.actor_id == '320783670' && github.run_attempt == 1 &&
+           github.event.before == 'ecb1dc07c29118da195179ecfc91b2292b8740a6' &&
+           github.event.after == github.sha &&
+           github.event.head_commit.message == 'Repair the December 28 DAY search after the early MORNING save') ||
           (github.event_name == 'workflow_run' &&
            (github.event.workflow_run.workflow_id == 356761626 ||
             (github.event.workflow_run.workflow_id == 469744266 &&
@@ -706,6 +715,8 @@ jobs:
               need(re.fullmatch(r'g11-state-v4-published-\d{4}-\d\d-\d\d-[1-9][0-9]*',key),'name')
               page=call('/repos/'+REPO+'/actions/caches?per_page=100&key='+key,E['GH_TOKEN'])
               rows=page['actions_caches']
+              if info['tier']=='DAY' and page['total_count']==0 and rows==[]:
+                  print('G11_DAY_FINAL_UNAVAILABLE',info['day'],'source_run',info['run'])
               need(0<len(rows)==page['total_count']<=100 and len({r['id'] for r in rows})==len(rows),'inventory')
               # The relay writes a pre-publication checkpoint under the same prefix.
               # It is never an alternative to the final, receipt-bearing state.
@@ -724,7 +735,7 @@ jobs:
               return {k:r[k] for k in ('id','ref','key','version','size_in_bytes','created_at')}
           G11PY
           cd "$RUNNER_TEMP"
-          echo '20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py' | sha256sum -c --status
+          echo '7028271b7e56629f236dee3b6ef733ae50c0d9bcb122e2d1baeed05f37f44508  inventory.py' | sha256sum -c --status
       - name: Prepare rescue.py
         shell: bash
         run: |
@@ -1204,6 +1215,12 @@ jobs:
                   trigger=int(E.get('SOURCE_RUN','') or 0)
                   title=E.get('SOURCE_TITLE','') if trigger else ''
                   slot=due_slot(now,trigger,title,E.get('SOURCE_CRON',''))
+                  if E.get('GITHUB_EVENT_NAME')=='push':
+                      need(E['GITHUB_ACTOR_ID']=='320783670' and E['GITHUB_RUN_ATTEMPT']=='1'
+                           and not trigger and not E.get('SOURCE_CRON'), 'trial_origin')
+                      if not trial_open(now) or slot!=('DAY',TRIAL):
+                          print('G11_DAY_WINDOW_CLOSED');return
+                      print('G11_DAY_CATCH_UP',TRIAL)
                   if not slot:
                       print('G11_NIGHT_ONLY');return
                   tier,day=slot
@@ -1264,7 +1281,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '4e530976dd40c82618cc82738fa55243a94c07cb1a6a20e406707324786fdcab  backup.py' | sha256sum -c --status
+          echo '244ddec6d55b470f7f7031bf8ed656b6fc37fbf4d9fc7e57faad8c80e5284cbb  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1311,10 +1328,10 @@ jobs:
           aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
           11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py
           6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
-          20211bd820f31ca4c3981288db9f1d61660f703f5d7f5afc4700b659ebcf1cf2  inventory.py
+          7028271b7e56629f236dee3b6ef733ae50c0d9bcb122e2d1baeed05f37f44508  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
           dd322cf1835150e571aff63139c0deb43a57980468688f837a8b812326b86073  chooser.py
-          4e530976dd40c82618cc82738fa55243a94c07cb1a6a20e406707324786fdcab  backup.py
+          244ddec6d55b470f7f7031bf8ed656b6fc37fbf4d9fc7e57faad8c80e5284cbb  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
