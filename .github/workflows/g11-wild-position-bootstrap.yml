@@ -78,18 +78,9 @@ jobs:
           python3 - "${archive}" <<'PY'
           import pathlib
           import sys
-          import tarfile
-
-          archive = pathlib.Path(sys.argv[1])
-          with tarfile.open(archive, "r:gz") as handle:
-              members = handle.getmembers()
-              if not members:
-                  raise SystemExit("G11_RELAY_EMPTY_STATE_ARCHIVE")
-              for member in members:
-                  path = pathlib.PurePosixPath(member.name)
-                  if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                      raise SystemExit("G11_RELAY_UNSAFE_STATE_ARCHIVE")
-              handle.extractall(".relay-state", filter="data")
+          sys.path.insert(0, 'scripts')
+          from extract_runtime_state_v1 import extract_complete_state
+          extract_complete_state(pathlib.Path(sys.argv[1]), pathlib.Path('.relay-state'))
           PY
 
       - name: Checkout private model authority
