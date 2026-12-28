@@ -392,5 +392,210 @@ class WorkerGateTests(unittest.TestCase):
                 self.assertIn(item,text)
 
 
+
+class PublishedMorningReuse(unittest.TestCase):
+    def write(self, dest, value, checksum=None):
+        from encrypt_runtime_state_v1 import canonical
+        if checksum:
+            value.pop(checksum, None)
+            value[checksum] = sha256(canonical(value)).hexdigest()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(canonical(value) + b'\n')
+
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import morning_state_reuse_v1 as reuse
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = dict(GITHUB_EVENT_NAME='schedule', GITHUB_RUN_ATTEMPT='1',
+                        GITHUB_REF='refs/heads/main', BASE_KEY=f'g11-state-v4-published-{DAY}-999')
+        self.state, self.out = self.root/'.relay-state', self.root/'.relay-output'
+        self.daily = self.state/'daily-runtime'/DAY
+        self.meta = self.state/'relay-state.json'
+        self.bet = self.state/reuse.BET
+        self.result = dict(STATUS='MORNING_ALREADY_PUBLISHED', OPERATIONAL_DATE_JST=DAY,
+                           PHASE='MORNING', STATE_CHANGED=False, FEED_EMITTED=False,
+                           PREDICTION_RECALCULATION=0)
+        self.write(self.out/'result.json', self.result)
+        self.write(self.meta, dict(OPERATIONAL_DATE_JST=DAY, MORNING_COMPLETE=True))
+        authority = dict(schema='G11_DAILY_RUNTIME_AUTHORITY_V1', runtime_source_sha='a'*40,
+                         operational_date_jst=DAY, immutable=True)
+        self.write(self.daily/'authority.json', authority, 'authority_sha256')
+        from encrypt_runtime_state_v1 import canonical
+        b = dict(schema='G11_DAILY_PHASE_AUTHORITY_BINDING_V1', phase='MORNING',
+                 operational_date_jst=DAY, runtime_source_sha='a'*40, executed=True,
+                 authority_sha256=authority['authority_sha256'], lock_files={'lock':'verified'})
+        self.binding = self.daily/'bindings/MORNING'/(sha256(canonical(b)).hexdigest()+'.json')
+        self.write(self.binding, b, 'binding_sha256')
+        self.receipt = self.daily/'delivery/MORNING'/('d'*64 + '.json')
+        self.ack = dict(schema='G11_DAILY_SITE_DELIVERY_RECEIPT_V1', phase='MORNING',
+                        operational_date_jst=DAY, runtime_source_sha='a'*40,
+                        authority_sha256=authority['authority_sha256'], site_payload_sha256='d'*64,
+                        site_get_sha256='e'*64, http_success=True, site_get_readback='PASS')
+        self.write(self.receipt, self.ack, 'receipt_sha256')
+        self.status = dict(PREDICTION_STAGE='MORNING', BET_ELIGIBLE_RACES=6020,
+                           UPDATED_AT_UTC='2026-12-27T17:16:00+00:00')
+        self.write(self.bet, self.status, 'CONTENT_SHA256')
+        self.prior = self.out/'prior-bet.json'
+        self.prior.write_bytes(self.bet.read_bytes())
+        self.base()
+
+    def base(self):
+        from encrypt_runtime_state_v1 import save_base_inventory
+        save_base_inventory(self.state, self.out/'base-inventory.json')
+
+    def decision(self, clock='02:30', **env):
+        from morning_state_reuse_v1 import decide
+        return decide(self.root, DAY, {**self.env, **env}, at(clock))
+
+    def tick(self, **fields):
+        updated = dict(self.status, UPDATED_AT_UTC='2026-12-27T17:30:00+00:00')
+        self.write(self.bet, {**updated, **fields}, 'CONTENT_SHA256')
+
+    def test_only_after_successful_scheduled_guard(self):
+        self.assertTrue(self.decision())
+        self.assertTrue(self.decision('02:15'))
+        self.assertTrue(self.decision('07:59'))
+        for t in ('02:14', '08:00', '15:00'):
+            self.assertFalse(self.decision(t))
+        for opts in [dict(GITHUB_EVENT_NAME='push'), dict(GITHUB_EVENT_NAME='workflow_dispatch'),
+                     dict(GITHUB_RUN_ATTEMPT='2'), dict(GITHUB_REF='refs/heads/dev')]:
+            self.assertFalse(self.decision(**opts))
+
+    def test_wrong_archive_never_reused(self):
+        for key in ('', f'g11-state-v3-{DAY}-1', self.env['BASE_KEY']+'-1-checkpoint',
+                    'g11-state-v4-published-2026-12-27-999', 'g11-delta-999'):
+            self.assertFalse(self.decision(BASE_KEY=key))
+
+    def test_verified_time_only_and_read_only(self):
+        from encrypt_runtime_state_v1 import snapshot_state
+        self.tick()
+        before = snapshot_state(self.root)
+        self.assertTrue(self.decision())
+        self.assertEqual(before, snapshot_state(self.root))
+        self.tick(BET_ELIGIBLE_RACES=6021)
+        self.assertFalse(self.decision())
+        self.tick(UPDATED_AT_UTC='2026-12-27T17:15:00+00:00')
+        self.assertFalse(self.decision())
+
+    def test_prior_and_new_bytes_verified(self):
+        self.tick()
+        self.prior.write_bytes(self.prior.read_bytes()+b' ')
+        self.assertFalse(self.decision())
+        self.prior.unlink()
+        self.assertFalse(self.decision())
+        self.write(self.prior, self.status)
+        self.write(self.bet, dict(self.status, UPDATED_AT_UTC='2026-12-27T17:30:00+00:00'))
+        self.assertFalse(self.decision())
+
+    def test_status_never_enough(self):
+        for update in (dict(STATUS='MORNING_SAVED_TRANSPORT_ONLY'), dict(STATE_CHANGED=True),
+                       dict(FEED_EMITTED=True), dict(PREDICTION_RECALCULATION=1),
+                       dict(PHASE='NIGHT'), dict(STATE_CHANGED=0), dict(OPERATIONAL_DATE_JST='2026-12-27')):
+            self.write(self.out/'result.json', {**self.result, **update})
+            self.assertFalse(self.decision())
+        (self.out/'result.json').unlink()
+        self.assertFalse(self.decision())
+
+    def test_regular_files_directory_modes_and_links(self):
+        self.tick()
+        model = self.state/'model'
+        model.write_bytes(b'one')
+        self.assertFalse(self.decision())
+        self.base()
+        model.write_bytes(b'two')
+        self.assertFalse(self.decision())
+        model.write_bytes(b'one')
+        model.chmod(model.stat().st_mode ^ 0o100)
+        self.assertFalse(self.decision())
+        model.unlink()
+        self.assertFalse(self.decision())
+        self.base()
+        (self.state/'extra').mkdir()
+        self.assertFalse(self.decision())
+        (self.state/'extra').rmdir()
+        model.symlink_to(self.meta)
+        self.assertFalse(self.decision())
+
+    def test_no_rescue_or_pending_delivery(self):
+        self.write(self.out/'feed.json', {})
+        self.assertFalse(self.decision())
+        (self.out/'feed.json').unlink()
+        self.write(self.state/'rescue/boundary.json', {})
+        self.base()
+        self.assertFalse(self.decision())
+
+    def test_receipt_and_authority_independent_of_file_equality(self):
+        for change in (dict(http_success=False), dict(site_get_readback='WAIT'),
+                       dict(operational_date_jst='2026-12-27'), dict(runtime_source_sha='e'*40),
+                       dict(authority_sha256='0'*64), dict(site_payload_sha256='f'*64)):
+            self.write(self.receipt, {**self.ack, **change}, 'receipt_sha256')
+            self.base()
+            self.assertFalse(self.decision())
+        self.write(self.receipt, dict(self.ack, receipt_sha256='f'*64))
+        self.base()
+        self.assertFalse(self.decision())
+        self.receipt.unlink()
+        self.base()
+        self.assertFalse(self.decision())
+
+    def test_incomplete_or_unsealed_even_in_original_archive(self):
+        self.write(self.meta, dict(OPERATIONAL_DATE_JST=DAY, MORNING_COMPLETE=False))
+        self.base()
+        self.assertFalse(self.decision())
+        self.write(self.meta, dict(OPERATIONAL_DATE_JST=DAY, MORNING_COMPLETE=True))
+        self.binding.unlink()
+        self.base()
+        self.assertFalse(self.decision())
+
+    def test_index_required(self):
+        path = self.out/'base-inventory.json'
+        path.write_bytes(b'{"schema":1,"schema":2}')
+        self.assertFalse(self.decision())
+        path.unlink()
+        self.assertFalse(self.decision())
+
+    def test_original_bootstrap_limits_and_safety_flags(self):
+        from morning_state_reuse_v1 import validate_status
+        flags = dict(FULLY_OOS_UPSTREAM=True, PREDICTION_TIME_ODDS=True,
+                     FIRST_CURRENT_READY=False, APP_PRODUCTION_SOURCE_CHANGED=False, P3_MUTATED=False)
+        ok = dict(flags, BET_ELIGIBLE_RACES=4020, TARGET_RACES=10000,
+                  REMAINING_RACES=5980, PRODUCTION_MONETARY_ACTION='PROHIBITED')
+        validate_status(ok)
+        invalid = dict(BET_ELIGIBLE_RACES=4019, TARGET_RACES=9999, REMAINING_RACES=1,
+                       PRODUCTION_MONETARY_ACTION='', **{k: not v for k,v in flags.items()})
+        for key, value in invalid.items():
+            with self.subTest(key=key), self.assertRaises(SystemExit):
+                validate_status({**ok, key:value})
+
+    def test_private_staging_is_optional_and_never_overwrites(self):
+        from morning_state_reuse_v1 import remember_prior
+        self.prior.unlink()
+        with patch.dict(os.environ, GITHUB_EVENT_NAME='push'):
+            remember_prior(self.bet, self.prior)
+            self.assertFalse(self.prior.exists())
+        with patch.dict(os.environ, GITHUB_EVENT_NAME='schedule'):
+            remember_prior(self.bet, self.prior)
+            data = self.bet.read_bytes()
+            self.tick()
+            remember_prior(self.bet, self.prior)
+            self.assertEqual(data, self.prior.read_bytes())
+            self.assertTrue(self.decision())
+
+    def test_workflow_gates_saves_and_preserves_bootstrap(self):
+        from pathlib import Path
+        text = (Path(__file__).resolve().parents[1]/'.github/workflows/g11-free-runner.yml').read_text()
+        step = text.split('        id: reuse\n')[1].split('      - name:')[0]
+        for condition in ("steps.due.outputs.phase=='morning'", "steps.runtime.outcome=='success'",
+                          "steps.authority.outputs.frozen=='true'", 'continue-on-error: true'):
+            self.assertIn(condition, step)
+        for name in ('Persist delivery receipts', 'Encrypt changed state before persistence'):
+            self.assertIn("steps.reuse.outcome!='success'||steps.reuse.outputs.same!='true'", text.split('      - name: '+name+'\n')[1].split('      - name:')[0])
+        self.assertIn("steps.encrypt-state.outputs.ready=='true'||(steps.reuse.outcome=='success'&&steps.reuse.outputs.same=='true')", text)
+        self.assertEqual(text.count('steps.reuse.outputs.same'), 3)
+
+
 if __name__ == '__main__':
     unittest.main()
