@@ -845,9 +845,20 @@ jobs:
 
 
           def _stamp(st):
-              _require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
-                       0 < st.st_size <= _LIMIT, 'FILE')
+              _require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size > 0, 'FILE')
+              _require(st.st_size <= _LIMIT, 'CIPHERTEXT_TOO_LARGE')
               return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+          def _initial_stamp(st, test):
+              # Report actual ciphertext once, before reads and any upload reservation.
+              original = _stamp(st)
+              size = original[2]
+              _require(not test or size <= 64 << 20, 'TEST_SIZE')
+              if not test and 10 * size >= 9 * _LIMIT:
+                  print('::warning::G11_DRIVE_CIPHERTEXT_NEAR_LIMIT bytes', size,
+                        'limit_bytes', _LIMIT, 'remaining_bytes', _LIMIT - size, flush=True)
+              return original
 
 
           def _offset(result, size):
@@ -869,9 +880,8 @@ jobs:
                            (info[k] > 0 or (k == 'cache' and test)), 'ID')
               _require(re.fullmatch('[0-9a-f]{40}', info['commit']) and
                        re.fullmatch('[0-9a-f]{64}', info['evidence']), 'SOURCE_HASH')
-              original = _stamp(path.lstat())
+              original = _initial_stamp(path.lstat(), test)
               size = original[2]
-              _require(not test or size <= 64 << 20, 'TEST_SIZE')
               hashes = []
               whole = hashlib.sha256()
               with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
@@ -947,7 +957,7 @@ jobs:
               raise _Hold('TRANSFER_HOLD')
           G11PY
           cd "$RUNNER_TEMP"
-          echo '6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py' | sha256sum -c --status
+          echo '79b8064b20eda17b1a662f9893b58379c95419e676921e1112b5b9347e091d14  sender.py' | sha256sum -c --status
       - name: Prepare inventory.py
         shell: bash
         run: |
@@ -1255,6 +1265,10 @@ jobs:
           REUSE_PINS = {REUSE_RUNNER: '5ce27ef73b08461fe5a508990043df009d5a48e4', REUSE_HELPER: '45baa8641d177c9bcac7c761a4a9da9ca86a04f4'}
 
 
+          class _Unreviewed(RuntimeError):
+              """Only a complete, well-formed but unregistered source version."""
+
+
           def _reviewed(commit, query, pins=BLOBS):
               _require(pin(commit,40),'BAD_COMMIT')
               obj=json.loads(query(BASE+'git/trees/'+commit+'?recursive=1'))
@@ -1265,11 +1279,14 @@ jobs:
                   if name in pins or (REUSE_RUNNER in pins and name == REUSE_HELPER):
                       _require(name not in found and item['type']=='blob' and item['mode']=='100644',
                                'UNEXPECTED_BLOB')
+                      _require(pin(item['sha'],40),'REVIEW_RELAY_CHANGES')
                       found[name]=item['sha']
               if (pins.get(REUSE_RUNNER)==BLOBS[REUSE_RUNNER] and
                       found.get(REUSE_RUNNER)==REUSE_PINS[REUSE_RUNNER]):
                   pins={**pins,**REUSE_PINS}
-              _require(found==pins,'REVIEW_RELAY_CHANGES')
+              _require(pins.keys()<=found.keys(),'REVIEW_RELAY_CHANGES')
+              if found!=pins:
+                  raise _Unreviewed('REVIEW_RELAY_CHANGES')
 
 
           def _runs(trigger, day, now, query, workflow=WORKFLOW, *, all_states=False):
@@ -1360,7 +1377,8 @@ jobs:
                   return None
               selected=None
               fallback=None
-              reviewed=set()
+              reviewed={}
+              pending=other_night=False
               for run in _sources(trigger,day,now,query,wanted):
                   independent = run['workflow_id']==rescue.WORKFLOW
                   if independent:
@@ -1398,15 +1416,32 @@ jobs:
                           continue
                       job,saved=possible[0]
                   commit=run['head_sha']
-                  if (commit,independent) not in reviewed:
-                      _reviewed(commit,query,{**BLOBS,**rescue.PINS} if independent else BLOBS)
-                      reviewed.add((commit,independent))
+                  version=(commit,independent)
+                  if version not in reviewed:
+                      try:
+                          _reviewed(commit,query,{**BLOBS,**rescue.PINS} if independent else BLOBS)
+                      except _Unreviewed:
+                          print('::warning::G11_REVIEW_RELAY_CHANGES source_run',rid,'commit',commit)
+                          if trigger:
+                              raise
+                          reviewed[version]=False
+                          pending=True
+                      else:
+                          reviewed[version]=True
+                  trusted=reviewed[version]
+                  if not trusted and wanted=='DAY':
+                      continue
                   log=query(ACTIONS+'jobs/%d/logs'%job['id'])
                   _require(isinstance(log,str) and bool(log.strip()),'EMPTY_JOB_LOG')
                   try:
                       info=rescue.proof(run,job,log) if independent else select(
                           run,job,log,day.isoformat(),commit,allow_rescue=wanted=='RESCUE')
                   except ValueError:
+                      continue
+                  if not trusted:
+                      # A log from an unreviewed version can signal a conflict only.
+                      # It can never nominate a cache or justify a rescue.
+                      other_night |= info['tier']=='NIGHT'
                       continue
                   key='g11-state-v4-published-%s-%d'%(day,rid)
                   item=(info,key,saved['started_at'],saved['completed_at'])
@@ -1427,13 +1462,15 @@ jobs:
                   selected=item
                   if wanted=='DAY':
                       break
+              _require(not (selected and other_night),'AMBIGUOUS_NIGHT')
+              _require(selected is not None or not pending,'REVIEW_RELAY_CHANGES')
               if selected is None and fallback is not None:
                   selected=fallback[1]
                   _reviewed(selected[0]['commit'],query,{**BLOBS,**DELAYED_PINS})
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '274f033e2869df7b9daabcb1926b74429c9d872def7cecb380527f855f43242a  chooser.py' | sha256sum -c --status
+          echo '0681943fadd3553872a920ed53f951dcb2848bf0d4ce51298553dbefc7ec6ec2  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1453,7 +1490,7 @@ jobs:
           sys.path.insert(0,str(Path(__file__).resolve().parent))
           from inventory import inventory, need, PAYLOAD, REPO
           from night import JST, stamp
-          from sender import transfer, rpc, _Hold
+          from sender import transfer, rpc, _Hold, _LIMIT
           from chooser import choose, slot_date, _gh, _runs, WORKFLOW
 
           from rescue import TRIAL, trial_open, trial_source, TITLE as RESCUE_TITLE
@@ -1535,6 +1572,16 @@ jobs:
                   for k,v in values.items():
                       need('\n' not in str(v),'output')
                       f.write(f'{k}={v}\n')
+
+          def check_space(archive,free):
+              # Cache packaging is not a measure of ciphertext size. Advisory only.
+              if archive*100>=_LIMIT*85:
+                  print('::warning::G11_DRIVE_LARGE_CACHE archive_bytes',archive,
+                        'ciphertext_limit_bytes',_LIMIT)
+              minimum=archive*2+400000001
+              if free<minimum:
+                  print('G11_RUNNER_SPACE required_bytes',minimum,'short_bytes',minimum-free)
+                  raise _Hold('RUNNER_SPACE')
 
           def submit(f,info):
               m=(transfer(f,info,before_begin=lambda:guard_rescue(info))
@@ -1633,7 +1680,7 @@ jobs:
                   need(info['tier']==tier and info['day']==day,'day')
                   validate_window(now,info,start,end)
                   row=inventory(proof)
-                  need(shutil.disk_usage('.').free>row['size_in_bytes']*2+400000000,'space')
+                  check_space(row['size_in_bytes'],shutil.disk_usage('.').free)
                   raw=json.dumps([proof,row],sort_keys=True).encode()
                   with plan.open('xb') as f:f.write(raw)
                   output(key=key,seal=hashlib.sha256(raw).hexdigest())
@@ -1662,7 +1709,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'dbf669a5d42748434cabacbd560e3ba25422fe8f0489fa90f3c9363365b643d1  backup.py' | sha256sum -c --status
+          echo 'f30e8ae8ba44d871d9b6829aadfe6a036defff41173e6cf32a53b6ce00651aa3  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1706,11 +1753,11 @@ jobs:
           (cd "$RUNNER_TEMP" && sha256sum --check --status <<'G11SUM'
           aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
           11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py
-          6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
+          79b8064b20eda17b1a662f9893b58379c95419e676921e1112b5b9347e091d14  sender.py
           01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          274f033e2869df7b9daabcb1926b74429c9d872def7cecb380527f855f43242a  chooser.py
-          dbf669a5d42748434cabacbd560e3ba25422fe8f0489fa90f3c9363365b643d1  backup.py
+          0681943fadd3553872a920ed53f951dcb2848bf0d4ce51298553dbefc7ec6ec2  chooser.py
+          f30e8ae8ba44d871d9b6829aadfe6a036defff41173e6cf32a53b6ce00651aa3  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
