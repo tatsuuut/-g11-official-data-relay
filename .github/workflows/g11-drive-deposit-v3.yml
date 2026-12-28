@@ -1199,6 +1199,7 @@ jobs:
               'scripts/daily_runtime_delivery_v1.py': '1210123338e813189494c818a03e6a933e7319af',
               '.github/actions/g11-publication-checkpoint/action.yml': 'd1a99f4bed9fab235103f8e08f970df3328a90c1',
               'scripts/encrypt_runtime_state_v1.py': '29f2c040267a0652e2574bad5b9922f6a52a7664',
+              'scripts/extract_runtime_state_v1.py': 'a264bc1f8d34136fbf252f3c378e7d46d52de599',
           }
           DELAYED_PINS = {
               'scripts/daily_predeadline_authority_recovery_v1.py': '09a7fe19d86758b3720bd1c36b3dfa9cac293c76',
@@ -1281,6 +1282,12 @@ jobs:
               'scripts/critical_saved_publication_v1.py': '32b8930a56712aeb14e656b204228684bdd6f68d',
           }
 
+          # Reviewed together on 576e8af. Only the compact runner may use this pair.
+          FAST_STATE_PINS = {
+              'scripts/encrypt_runtime_state_v1.py': 'fd1d426a1d9fa895c7b2be65652f44ebe4e6f1fe',
+              'scripts/extract_runtime_state_v1.py': '1b53e75d5f3a8c2a9b285e0a26a2628eac8209da',
+          }
+
           class _Unreviewed(RuntimeError):
               """Only a complete, well-formed but unregistered source version."""
 
@@ -1289,11 +1296,13 @@ jobs:
               _require(pin(commit,40),'BAD_COMMIT')
               obj=json.loads(query(BASE+'git/trees/'+commit+'?recursive=1'))
               _require(obj['truncated'] is False, 'INCOMPLETE_TREE')
+              alternate=None
               if (pins.get(REUSE_RUNNER)==BLOBS[REUSE_RUNNER] and
                       'scripts/critical_saved_publication_v1.py' not in pins and
                       any(i['path']==REUSE_RUNNER and i.get('sha')==COMPACT_PINS[REUSE_RUNNER]
                           for i in obj['tree'])):
                   pins={**pins,**COMPACT_PINS}
+                  alternate={**pins,**FAST_STATE_PINS}
               found={}
               for item in obj['tree']:
                   name=item['path']
@@ -1306,7 +1315,7 @@ jobs:
                       found.get(REUSE_RUNNER)==REUSE_PINS[REUSE_RUNNER]):
                   pins={**pins,**REUSE_PINS}
               _require(pins.keys()<=found.keys(),'REVIEW_RELAY_CHANGES')
-              if found!=pins:
+              if found!=pins and found!=alternate:
                   raise _Unreviewed('REVIEW_RELAY_CHANGES')
 
 
@@ -1480,7 +1489,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo '0177df8e578e856fa8de4dd183d8b3c787da13add0c322bc6a7e19d000674d15  chooser.py' | sha256sum -c --status
+          echo '6c0da22ec7653169ab62bfd7b4fe3d2f4cb3d5f2cc0d7c91471d8fb701479047  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1778,7 +1787,7 @@ jobs:
           88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py
           7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          0177df8e578e856fa8de4dd183d8b3c787da13add0c322bc6a7e19d000674d15  chooser.py
+          6c0da22ec7653169ab62bfd7b4fe3d2f4cb3d5f2cc0d7c91471d8fb701479047  chooser.py
           0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py
           G11SUM
           )
