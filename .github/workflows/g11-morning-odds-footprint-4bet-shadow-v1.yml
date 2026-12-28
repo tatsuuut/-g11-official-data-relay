@@ -136,7 +136,7 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
           ref: main
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-private
           fetch-depth: 1
           persist-credentials: false
@@ -147,7 +147,7 @@ jobs:
         with:
           repository: ${{ secrets.PRIVATE_SOURCE_REPO }}
           ref: g11-runtime
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-history
           fetch-depth: 1
           persist-credentials: false
