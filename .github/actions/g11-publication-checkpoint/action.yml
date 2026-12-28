@@ -141,11 +141,34 @@ runs:
       shell: bash
       env:
         G11_PRIVATE_REPO_TOKEN: ${{ inputs.encryption-secret }}
+        FROZEN_LIVE: ${{ inputs.allow-compact }}
+        LIVE_DAY: ${{ inputs.wild4-day }}
+        CRITICAL_KEY: ${{ inputs.cache-key }}
       run: |
         set -euo pipefail
         jq -e '.CRITICAL.CRITICAL_CHECKPOINT_STATUS == "PASS"' .relay-output/result.json >/dev/null
+        # Zero new sources still require a complete independent checkpoint.
+        # Only the existing intra-archive P3 representation may change.
+        share_day=''
+        if [[ "$FROZEN_LIVE" == true && "$GITHUB_REPOSITORY" == tatsuuut/-g11-official-data-relay &&
+              "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 &&
+              "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$LIVE_DAY" == "$(TZ=Asia/Tokyo date +%F)" &&
+              "$CRITICAL_KEY" == "g11-state-v4-critical-$LIVE_DAY-$GITHUB_RUN_ID" ]] &&
+           jq -es --arg day "$LIVE_DAY" --arg run "$GITHUB_RUN_ID" '
+             length == 3 and .[0].OPERATIONAL_DATE_JST == $day and
+             .[1].OPERATIONAL_DATE_JST == $day and .[1].MORNING_COMPLETE == true and
+             .[2].immutable == true and .[2].operational_date_jst == $day and
+             .[0].CRITICAL == .[1].CRITICAL and
+             .[0].CRITICAL.AUTHORITY_SHA256 == .[2].authority_sha256 and
+             .[0].CRITICAL.RUNTIME_SOURCE_SHA == .[2].runtime_source_sha and
+             (.[0].CRITICAL | .SCHEMA == "G11_PREDEADLINE_CRITICAL_CHECKPOINT_V1" and
+              .OPERATIONAL_DATE == $day and .LAST_CRITICAL_RUN_ID == $run and
+              .POST_DEADLINE_GENERATION == 0 and .LAST_TIMELY_SOURCE_COUNT == 0)
+           ' .relay-output/result.json .relay-state/relay-state.json ".relay-state/daily-runtime/$LIVE_DAY/authority.json" >/dev/null; then
+          share_day="$LIVE_DAY"
+        fi
         exec 3<<<"${G11_PRIVATE_REPO_TOKEN}"
-        python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state --output .relay-cache/state.tgz.gpg
+        G11_SHARE_P3_DAY="$share_day" python3 scripts/encrypt_runtime_state_v1.py --state-root .relay-state --output .relay-cache/state.tgz.gpg
         exec 3<&-
         test -s .relay-cache/state.tgz.gpg
     - name: Record encrypted publication checkpoint digest

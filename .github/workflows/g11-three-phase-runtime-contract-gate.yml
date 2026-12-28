@@ -10,7 +10,7 @@ on:
       - "scripts/**"
   push:
     branches:
-      - main
+      - codex/g11-zero-full-contract-20261228-01
     paths:
       - ".github/workflows/**"
       - ".github/actions/**"

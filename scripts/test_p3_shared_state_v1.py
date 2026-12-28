@@ -365,6 +365,128 @@ class SharedNumericTests(unittest.TestCase):
         self.assertFalse(dest.exists())
         self.assertFalse(inventory.exists())
 
+    def _zero_critical(self):
+        import encrypt_runtime_state_v1 as ck
+
+        daily = self.root / 'daily-runtime' / DAY
+        owner = json.loads((daily / 'authority.json').read_bytes())
+        ck.atomic_json(self.root / 'store/snapshots/morning/plan.json', {'morning': DAY})
+        ck.atomic_json(self.root / 'store/snapshots/predeadline/LOCK.json', {'prior': 41})
+        ck.atomic_json(daily / 'delivery/PREDEADLINE/prior.json', {'delivered': 41})
+        gate = {'SCHEMA': 'G11_PREDEADLINE_CRITICAL_CHECKPOINT_V1',
+                'CRITICAL_CHECKPOINT_STATUS': 'PASS', 'OPERATIONAL_DATE': DAY,
+                'LAST_CRITICAL_RUN_ID': '42', 'POST_DEADLINE_GENERATION': 0,
+                'LAST_TIMELY_SOURCE_COUNT': 0, 'AUTHORITY_SHA256': owner['authority_sha256'],
+                'RUNTIME_SOURCE_SHA': owner['runtime_source_sha']}
+        ck.atomic_json(self.root / 'relay-state.json', {'MORNING_COMPLETE': True,
+                       'OPERATIONAL_DATE_JST': DAY, 'CRITICAL': gate})
+        return f'g11-state-v4-critical-{DAY}-42'
+
+    def _cumulative_delta(self, base, key, cipher):
+        import encrypt_runtime_state_v1 as ck
+
+        metadata = self.root / 'relay-state.json'
+        state = json.loads(metadata.read_bytes())
+        gate = state['CRITICAL']
+        gate['LAST_CRITICAL_RUN_ID'] = '43'
+        ck.atomic_json(metadata, state)
+        with self.assertRaisesRegex(ValueError, 'TARGET_BINDING'):
+            ck.delta_manifest(self.root, base, key, ck.file_sha(cipher))
+        # Both positive runs build on the same physical full. Recovery must
+        # work without ever retrieving the intermediate run's delta.
+        gate['LAST_TIMELY_SOURCE_COUNT'] = 1
+        changed = ['relay-state.json']
+        for run in ('43', '44'):
+            gate['LAST_CRITICAL_RUN_ID'] = run
+            ck.atomic_json(metadata, state)
+            name = f'store/snapshots/predeadline/LOCK-{run}.json'
+            ck.atomic_json(self.root / name, {'run': run})
+            changed.append(name)
+            manifest = ck.delta_manifest(self.root, base, key, ck.file_sha(cipher))
+            self.assertEqual(manifest['changed'], changed)
+            self.assertEqual(manifest['checkpoint_key'], f'g11-state-v4-critical-{DAY}-{run}')
+        archive = self.work / 'delta.tgz'
+        ck.write_delta(self.root, manifest, archive)
+        return manifest, archive
+
+    def test_interrupted_zero_critical_full_rehydrates_before_cumulative_delta(self):
+        import compact_runtime_recovery_v1 as recovery
+        import encrypt_runtime_state_v1 as ck
+
+        key = self._zero_critical()
+        base = ck.snapshot_state(self.root)
+        full = self.pack()
+        restored = self.base / 'restored'
+        index = self.work / 'inventory.json'
+        extract_complete_state(full, restored, inventory_path=index)
+        self.assertEqual(json.loads(index.read_bytes())['inventory'], base)
+        self.assertEqual(files(restored), files(self.root))
+        # The plain codec test uses the archive as its identity token only.
+        manifest, delta = self._cumulative_delta(base, key, full)
+        owner = json.loads((restored / 'daily-runtime' / DAY / 'authority.json').read_bytes())
+        recovery._protected_base(manifest, owner, root=restored)
+        ck.apply_delta(delta, restored, day=DAY, checkpoint_key=manifest['checkpoint_key'],
+                       base_cipher=full)
+        self.assertEqual(ck.snapshot_state(restored), ck.snapshot_state(self.root))
+
+    def test_interrupted_zero_critical_real_gpg_main_and_wild4_replay(self):
+        from contextlib import chdir
+        import secrets
+        from unittest.mock import patch
+        import compact_publication_checkpoint_v1 as publication
+        import compact_runtime_recovery_v1 as recovery
+        import encrypt_runtime_state_v1 as ck
+        from test_compact_publication_checkpoint_v1 import local_agent_socket_denied
+
+        home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='g11-p3-', dir='/tmp')))
+        if os.environ.get('GITHUB_ACTIONS') != 'true' and local_agent_socket_denied(home):
+            self.skipTest('Local GPG agent socket prohibited. Real GPG required in CI.')
+        self.enterContext(chdir(self.base))
+        self.enterContext(patch.dict(os.environ, {'PATH': os.environ['PATH'], 'HOME': str(home),
+            'GNUPGHOME': str(home), 'RUNNER_TEMP': str(self.base), 'GITHUB_RUN_ID': '44',
+            'G11_PRIVATE_REPO_TOKEN': secrets.token_hex(24)}, clear=True))
+        self.addCleanup(subprocess.run, ['gpgconf', '--homedir', str(home), '--kill', 'gpg-agent'],
+                        capture_output=True, timeout=10)
+        key = self._zero_critical()
+        target = f'g11-state-v4-critical-{DAY}-44'
+        original, base = files(self.root), ck.snapshot_state(self.root)
+        with ck.secret_pipe(publication.secret()) as fd:
+            ck.encrypt(self.root, recovery.CIPHER, passphrase_fd=fd, shared_day=DAY)
+        # The interrupted run never stored a later published copy.
+        cipher_sha = ck.file_sha(recovery.CIPHER)
+        publication.restore(DAY, key)
+        with tarfile.open(self.base / 'g11-relay-state.tgz') as archive:
+            members = {str(Path(m.name)) for m in archive if m.isfile()}
+            self.assertIn(shared.INDEX, members)
+            self.assertEqual(set(original) - members, {str(ROOT / OLD / n) for n in NAMES})
+        index = recovery.OUT / 'base-inventory.json'
+        identity = recovery.OUT / 'authenticated-base.json'
+        proof = json.loads(identity.read_bytes())
+        self.assertEqual((proof['base_key'], proof['cipher_sha256']), (key, cipher_sha))
+        self.assertEqual(proof['inventory_sha256'], publication.digest(base))
+        self.assertEqual(json.loads(index.read_bytes())['inventory'], base)
+        copy = self.work / 'full.gpg'
+        shutil.copyfile(recovery.CIPHER, copy)
+        self.assertEqual(ck.prepare_warm_base(key, target, secret=publication.secret(),
+                                             folder=self.work, cipher=copy), key)
+        warm = self.work / 'g11-prewarm-base'
+        retained = self.work / 'g11-prewarm-cipher.tgz.gpg'
+        for restored in (recovery.ROOT, warm):
+            self.assertEqual(files(restored), original)
+            self.assertEqual(ck.snapshot_state(restored), base)
+        manifest, delta = self._cumulative_delta(base, key, retained)
+        with ck.secret_pipe(publication.secret()) as fd:
+            ck.encrypt_gzip_file(delta, recovery.DELTA, fd)
+        recovery.inspect_recovery(DAY, manifest['delta_key'], 'true', key)
+        self.assertEqual(recovery.replay(DAY, key)['checkpoint_key'], target)
+        ck.apply_delta(delta, warm, day=DAY, checkpoint_key=target, base_cipher=retained)
+        for restored in (recovery.ROOT, warm):
+            self.assertEqual(ck.snapshot_state(restored), ck.snapshot_state(self.root))
+        self.assertEqual(json.loads(index.read_bytes())['inventory'], base)
+        self.assertEqual(json.loads(identity.read_bytes()), proof)
+        for cipher in (recovery.CIPHER, retained):
+            self.assertEqual(ck.file_sha(cipher), cipher_sha)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -476,5 +476,136 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn("steps.critical-encrypt.outputs.ready=='true'", chain)
 
 
+class EmptyCaptureFullBackupTests(unittest.TestCase):
+    """Exercise the composite shell with synthetic daily authority and no network."""
+    def setUp(self):
+        import textwrap
+        import secrets
+        import test_p3_shared_state_v1 as fixture
+        scratch = self.enterContext(tempfile.TemporaryDirectory(prefix='g11-zero-', dir='/tmp'))
+        self.tmp = Path(scratch)
+        self.state = self.tmp / '.relay-state'
+        self.out = self.tmp / '.relay-output'
+        self.out.mkdir()
+        (self.tmp / '.relay-cache').mkdir()
+        self.cipher = self.tmp / '.relay-cache/state.tgz.gpg'
+        self.owner = self.state / 'daily-runtime' / DAY / 'authority.json'
+        with patch.object(fixture, 'DAY', DAY):
+            fixture.fixture(self.state, DAY)
+            fixture.fixture(self.state, '2020-01-01')
+            fixture.bind(self.state)
+        (self.state / 'store/LOCK').write_bytes(b'unchanged')
+        authority = json.loads(self.owner.read_bytes())
+        self.gate = dict(SCHEMA='G11_PREDEADLINE_CRITICAL_CHECKPOINT_V1',
+                         CRITICAL_CHECKPOINT_STATUS='PASS', OPERATIONAL_DATE=DAY,
+                         LAST_CRITICAL_RUN_ID='43', POST_DEADLINE_GENERATION=0,
+                         LAST_TIMELY_SOURCE_COUNT=0, AUTHORITY_SHA256=authority['authority_sha256'],
+                         RUNTIME_SOURCE_SHA=authority['runtime_source_sha'])
+        self.env = dict(PATH=os.environ['PATH'], HOME=scratch, GNUPGHOME=scratch,
+                        GITHUB_REPOSITORY='tatsuuut/-g11-official-data-relay',
+                        GITHUB_REF='refs/heads/main', GITHUB_RUN_ATTEMPT='1', GITHUB_RUN_ID='43',
+                        G11_PRIVATE_REPO_TOKEN=secrets.token_hex(32), FROZEN_LIVE='true', LIVE_DAY=DAY,
+                        CRITICAL_KEY='g11-state-v4-critical-' + DAY + '-43',
+                        G11_SHARE_P3_DAY='untrusted', PYTHONDONTWRITEBYTECODE='1')
+        self.step = step('Encrypt the complete state before full backup and canonical publication')
+        self.script = textwrap.dedent(self.step.split('      run: |\n')[1])
+
+    def setup_files(self, *, state=None, result=None, gate=None):
+        normal = {'OPERATIONAL_DATE_JST': DAY, 'CRITICAL': self.gate if gate is None else gate}
+        checkpoint.atomic_json(self.out / 'result.json', {**normal, **(result or {})})
+        checkpoint.atomic_json(self.state / 'relay-state.json',
+                               {**normal, 'MORNING_COMPLETE': True, **(state or {})})
+
+    def command(self, *, real=False, fail=False, **overrides):
+        stub = '' if real else (
+            'python3() {\n'
+            '  test "$1" = scripts/encrypt_runtime_state_v1.py || return 99\n'
+            '  echo "DAY=[$G11_SHARE_P3_DAY]"\n'
+            '  echo "fixture" > .relay-cache/state.tgz.gpg\n'
+            '}\n')
+        proc = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', stub + self.script],
+                              cwd=self.tmp, env={**self.env, **overrides}, capture_output=True,
+                              text=True, timeout=40)
+        self.assertNotIn(self.env['G11_PRIVATE_REPO_TOKEN'], proc.stdout + proc.stderr)
+        if fail:
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn('DAY=[', proc.stdout)
+        else:
+            self.assertEqual(proc.returncode, 0, proc.stderr[-250:])
+            self.assertTrue(self.cipher.stat().st_size > 0)
+        return proc.stdout
+
+    def test_only_frozen_zero_input_main_full_backup_can_share(self):
+        for key, field in [('FROZEN_LIVE','allow-compact'), ('LIVE_DAY','wild4-day'),
+                           ('CRITICAL_KEY','cache-key')]:
+            self.assertIn(key + ': $' + '{{ inputs.' + field + ' }}', self.step)
+        call = step('Save early encrypted critical checkpoint', WORKFLOW)
+        self.assertIn("allow-compact: $" + "{{steps.authority.outputs.frozen=='true'&&"
+                      "steps.research-isolation.outputs.active=='true'&&steps.due.outputs.phase=='predeadline'}}", call)
+        self.assertIn("encrypt-full: 'true'", call)
+        self.setup_files()
+        self.assertEqual(self.command().strip(), 'DAY=[' + DAY + ']')
+        for field, value in [('FROZEN_LIVE','false'), ('GITHUB_RUN_ATTEMPT','2'),
+                             ('GITHUB_REPOSITORY','another/repo'), ('GITHUB_REF','refs/heads/other'),
+                             ('GITHUB_RUN_ID','44'), ('CRITICAL_KEY','g11-state-v4-published-' + DAY + '-43'),
+                             ('CRITICAL_KEY',self.env['CRITICAL_KEY']+'1'), ('LIVE_DAY','2020-01-01')]:
+            with self.subTest(field=field, value=value):
+                self.assertEqual(self.command(**{field:value}).strip(),'DAY=[]')
+
+    def test_nonzero_or_uncertain_inputs_keep_ordinary_full_encryption(self):
+        for n in [1, -1, '0', None, False, [], {}]:
+            with self.subTest(count=n):
+                self.setup_files(gate=dict(self.gate, LAST_TIMELY_SOURCE_COUNT=n))
+                self.assertEqual(self.command().strip(), 'DAY=[]')
+        for field in self.gate:
+            if field != 'CRITICAL_CHECKPOINT_STATUS':
+                with self.subTest(missing=field):
+                    self.setup_files(gate={k:v for k,v in self.gate.items() if k != field})
+                    self.assertEqual(self.command().strip(), 'DAY=[]')
+
+    def test_inconsistent_source_keeps_original_path_and_failed_checkpoint_still_stops(self):
+        for args in [dict(state={'MORNING_COMPLETE':False}),
+                     dict(result={'OPERATIONAL_DATE_JST':'2020-01-01'}),
+                     dict(state={'CRITICAL':dict(self.gate, LAST_TIMELY_SOURCE_COUNT=1)}),
+                     dict(gate=dict(self.gate, POST_DEADLINE_GENERATION=1)),
+                     dict(gate=dict(self.gate, AUTHORITY_SHA256='0'*64)),
+                     dict(gate=dict(self.gate, RUNTIME_SOURCE_SHA='0'*40)),
+                     dict(gate=dict(self.gate, LAST_CRITICAL_RUN_ID='44'))]:
+            with self.subTest(fields=list(args)):
+                self.setup_files(**args)
+                self.assertEqual(self.command().strip(),'DAY=[]')
+        self.setup_files()
+        self.owner.unlink()
+        self.assertEqual(self.command().strip(),'DAY=[]')
+        self.setup_files(gate=dict(self.gate, CRITICAL_CHECKPOINT_STATUS='FAIL'))
+        self.command(fail=True)
+
+    def test_real_action_shell_encrypts_and_restores_both_full_representations(self):
+        if local_agent_socket_denied(self.tmp):
+            self.skipTest('Local GPG agent not allowed; real encryption required in contract CI')
+        if shutil.which('gpgconf'):
+            self.addCleanup(subprocess.run, ['gpgconf', '--homedir', str(self.tmp), '--kill', 'gpg-agent'],
+                            capture_output=True, check=False, timeout=10)
+        folder = self.tmp / 'scripts'
+        folder.mkdir()
+        for name in ('encrypt_runtime_state_v1.py', 'p3_shared_state_v1.py'):
+            shutil.copyfile(ROOT / 'scripts' / name,folder / name)
+        for count in (0,1):
+            self.setup_files(gate=dict(self.gate, LAST_TIMELY_SOURCE_COUNT=count))
+            before = checkpoint.snapshot_state(self.state)
+            log = self.command(real=True)
+            self.assertEqual('G11_SHARED_P3_WRITTEN DAYS=1 FILES=6' in log, count==0)
+            self.assertEqual(checkpoint.snapshot_state(self.state),before)
+            archive = self.tmp / 'roundtrip.gz'
+            with patch.dict(os.environ, self.env, clear=True):
+                proof.decrypt(self.cipher,archive)
+            restored = self.tmp / ('restored-'+str(count))
+            proof.extract_complete_state(archive,restored)
+            self.assertEqual(checkpoint.snapshot_state(restored),before)
+            self.assertFalse((restored / '.g11-p3-shared-v1.json').exists())
+            self.assertFalse((self.out / 'early-delta-ready.json').exists())
+            print('G11_EARLY_FULL_TEST=PASS INPUTS=' + str(count))
+
+
 if __name__ == '__main__':
     unittest.main()
