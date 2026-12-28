@@ -894,11 +894,22 @@ jobs:
           from pathlib import Path
           caller=Path('.github/workflows/g11-morning-odds-footprint-4bet-shadow-v1.yml').read_text()
           worker=Path('.g11-context-guard/.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert 'g11-wild4-shadow-lock-only.yml@79a3b20fa2fa7a81ff82e2f98628a9b9a7a4056c' in caller
+          assert 'g11-wild4-shadow-lock-only.yml@cc361003a254955aa30d1fd17a5834e923b4bbea' in caller
           assert '.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8' in worker
           # The live workflow may add only the reviewed read-only dependency step.
           import hashlib
           current=Path('.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
+          # Verify the exact helper selected for WILD4 and the corresponding
+          # storage sources on main. The historical guard below stays frozen.
+          import subprocess
+          assert hashlib.sha256(current.encode()).hexdigest() == 'a9207471c4f4a7ace825f9a1e9afa64c14aa398bade04e6f6680dc7d27fdcdd4'
+          helper='.github/actions/g11-public-python@0e22054b8bd14f23410c197f67a571dad27ddbad'
+          assert current.count(helper)==1
+          for name,expected in (
+              ('scripts/encrypt_runtime_state_v1.py','fd1d426a1d9fa895c7b2be65652f44ebe4e6f1fe'),
+              ('scripts/extract_runtime_state_v1.py','1b53e75d5f3a8c2a9b285e0a26a2628eac8209da')):
+              assert subprocess.check_output(['git','hash-object','--no-filters','--',name],text=True).strip()==expected,name
+          current=current.replace(helper,'.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8',1)
           # Six private checkouts use the existing read credential. Verify the
           # entire pinned file before reproducing the prior byte-for-byte proof.
           assert hashlib.sha256(current.encode()).hexdigest() == 'c90b413934476da893afb358733da45b37541aedce16b1ee2b52487c669a3adc'
