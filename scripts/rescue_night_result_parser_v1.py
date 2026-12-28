@@ -152,8 +152,12 @@ def run_relay():
         import os
         if original_argv[1] == '--relay' and os.environ.get('GITHUB_ACTIONS') == 'true' and '--phase' in original_argv and original_argv[original_argv.index('--phase')+1] == 'morning':
             from morning_guard_v1 import resume_or_admit
+            from saved_morning_transport_v1 import SAVED_DAY
+            day = original_argv[original_argv.index('--operational-date') + 1]
             if resume_or_admit(original_argv[2:]):
                 return
+            if day == SAVED_DAY:
+                raise RuntimeError('SAVED_ONLY_ADMISSION_REQUIRED')
         with official_input_compatibility():
             if original_argv[1] == '--delayed-recovery':
                 from repair_saved_morning_receipts_v1 import run_if_reviewed

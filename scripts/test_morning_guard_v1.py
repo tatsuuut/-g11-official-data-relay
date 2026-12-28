@@ -597,5 +597,167 @@ class PublishedMorningReuse(unittest.TestCase):
         self.assertEqual(text.count('steps.reuse.outputs.same'), 3)
 
 
+
+class SavedMorningTransportBoundary(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        import saved_morning_transport_v1 as saved
+        self.saved = saved
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        self.path = self.state/'relay-state.json'
+        self.meta = dict(OPERATIONAL_DATE_JST=saved.SAVED_DAY, MORNING_COMPLETE=True,
+                         LAST_PHASE='MORNING', LAST_PUBLISHED_FEED_SHA256=saved.SAVED_FEED)
+        self.path.write_text(json.dumps(self.meta))
+        self.argv = ['--phase','morning','--operational-date',saved.SAVED_DAY,'--state-root',str(self.state)]
+        self.authority = MagicMock()
+        self.authority.load.return_value = dict(authority_sha256=saved.SAVED_AUTHORITY,
+                                                 runtime_source_sha=saved.SAVED_SOURCE)
+        self.early = dict(MORNING=dict(executed=True,lock_files={'snapshot':'a'*64}),
+                          PREDEADLINE=dict(executed=False,lock_files={}))
+        self.authority.bindings.side_effect = lambda state, day, phase: [self.early[phase]]
+        self.authority.verify_locks.side_effect = lambda state, day, phase, exact: self.early[phase]['lock_files']
+        mock = patch.object(saved,'retained_module',return_value=self.authority)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def test_absent_partial_previous_and_wrong_feed_never_admit(self):
+        for changes in [{'MORNING_COMPLETE':False},{'OPERATIONAL_DATE_JST':DAY},
+                        {'LAST_PHASE':'PREDEADLINE'},{'LAST_PUBLISHED_FEED_SHA256':'c'*64}]:
+            self.path.write_text(json.dumps({**self.meta, **changes}))
+            with self.assertRaisesRegex(RuntimeError,'SAVED_STATE_IDENTITY'):
+                self.saved.check_saved_day(self.state, self.saved.SAVED_DAY)
+        self.path.unlink()
+        with self.assertRaisesRegex(RuntimeError,'SAVED_STATE_MISSING'):
+            self.saved.check_saved_day(self.state, self.saved.SAVED_DAY)
+        self.assertFalse(self.saved.check_saved_day(self.state,'2026-12-30'))
+
+    def test_only_the_original_authority_and_prior_bindings(self):
+        self.assertTrue(self.saved.check_saved_day(self.state, self.saved.SAVED_DAY))
+        self.early['PREDEADLINE']['executed']=True
+        with self.assertRaisesRegex(RuntimeError,'SAVED_STATE_BINDINGS'):
+            self.saved.check_saved_day(self.state, self.saved.SAVED_DAY)
+        self.authority.load.return_value['authority_sha256']='d'*64
+        with self.assertRaisesRegex(RuntimeError,'SAVED_STATE_AUTHORITY'):
+            self.saved.check_saved_day(self.state, self.saved.SAVED_DAY)
+
+    def test_neither_worker_can_fall_through_to_generation(self):
+        import sys
+        import rescue_night_result_parser_v1 as adapter
+        for flag in ('true','false'):
+            with patch.dict(os.environ,GITHUB_ACTIONS='true',G11_RESCUE_WORKER=flag), \
+                 patch.object(sys,'argv',['adapter','--relay',*self.argv]), \
+                 patch.object(sys,'path',sys.path[:]),patch.object(guard,'resume_or_admit') as resume, \
+                 patch.object(adapter,'official_input_compatibility') as runtime:
+                resume.return_value=False
+                with self.assertRaisesRegex(RuntimeError,'SAVED_ONLY_ADMISSION_REQUIRED'):
+                    adapter.run_relay()
+                # A previously published same-day feed must not be reinterpreted as a new send.
+                self.path.write_text(json.dumps({**self.meta, 'LAST_PHASE':'PREDEADLINE'}))
+                resume.return_value=True
+                adapter.run_relay()
+                runtime.assert_not_called()
+
+    def fixture(self, wire_size):
+        import copy
+        import hot_delta_transport_v1 as hot
+        import tempfile
+        from pathlib import Path
+        saved = self.saved
+        feed=publication()
+        feed.update(schema='G11_PUBLIC_APP_FEED_V2',operational_date_jst=saved.SAVED_DAY,
+                    counts=dict(races=216,pending=216,results=0,formal=216))
+        feed['daily_runtime'].update(operational_date_jst=saved.SAVED_DAY,
+            authority_sha256=saved.SAVED_AUTHORITY,runtime_source_sha=saved.SAVED_SOURCE)
+        feed['source']['github_sha']=saved.SAVED_SOURCE
+        shared=dict(score_only=True,result_feedback_to_model=False,p3_input_used=False,
+                    true_ai_input_used=False,market_odds_input_used=False)
+        feed['abeken']=dict(current_model_version='fixture',current_reproduction_estimate=45,**shared)
+        pending=dict.fromkeys(('head_hit','second_evaluation_success','third_evaluation_success',
+                               'trifecta_hit','investment','payout','profit','roi','miss_classification'))
+        pending['status']='PENDING'
+        schema='G11_THREE_ENGINE_COMPARISON_V1'
+        feed['capabilities']={'three_engine_comparison':schema}
+        empty=dict(settled_races=0,financial_races=0,investment=0,payout=0,profit=0)
+        feed['three_engine_comparison']=dict(schema=schema,status='PREDICTIONS_ONLY',
+           classifications=dict(PENDING=216),engines={k:empty.copy() for k in ['p3','true_ai','abeken']})
+        row=feed['races'][0]
+        row.update(practical_bets=['1-2-3'],p3_production_bets=['1-2-3'],three_engine_classification='PENDING',
+           predeadline_exclusion_reason=None, prediction='朝の展開',caution='朝の注意事項',
+           special_case_id=None,special_strength=None,strong_mark=None,
+           three_engine_score=dict(p3=pending.copy(),true_ai=pending.copy(),abeken=dict(pending,authority='V53_MORNING')),
+           abeken_score_breakdown=dict(authority='V53_MORNING',v53=pending.copy(),baseline45=pending.copy()),
+           abeken_shadow=dict(immutable_prediction_snapshots=True,model_version='fixture',
+              production_use=False,reproduction_estimate=45,**shared,morning=dict(bets=['3-2-1']),
+              v53=dict(morning=dict(snapshot_sha256='f'*64,practical_bets=['1-3-2']))))
+        feed['races']=[dict(copy.deepcopy(row),key=f'20261229-{i//12+1:02d}-{i%12+1:02d}') for i in range(216)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'sample'
+            path.write_bytes(hot.compact(feed))
+            hot.project_morning_base(path)
+            pad=wire_size-(path.stat().st_size-1)
+        assert pad>=0
+        for i,r in enumerate(feed['races']):
+            r['prediction']+='X'*(pad//216+int(i<pad%216))
+        return feed
+
+    def test_same_size_preserves_every_ticket_snapshot_and_morning_field(self):
+        import copy
+        import hot_delta_transport_v1 as hot
+        import tempfile
+        from pathlib import Path
+        feed=self.fixture(2301512)
+        before=copy.deepcopy(feed)
+        view=self.saved.bounded_saved_view(feed,321)
+        self.assertEqual(before,feed)
+        for i,r in enumerate(view['races']):
+            src=feed['races'][i]
+            for k in ('key','prediction','caution','practical_bets','p3_production_bets','p3_snapshot_sha256'):
+                self.assertEqual(r[k],src[k])
+            for k in ('morning','v53','production_use','immutable_prediction_snapshots'):
+                self.assertEqual(r['abeken_shadow'][k],src['abeken_shadow'][k])
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'small'
+            path.write_bytes(hot.compact(view))
+            hot.project_morning_base(path)
+            self.assertLessEqual(path.stat().st_size,hot.BASE_BUDGET)
+            self.assertGreater(path.stat().st_size,1_990_000)
+
+    def test_small_unchanged_and_overflow_stops(self):
+        small=self.fixture(700000)
+        self.assertIs(self.saved.bounded_saved_view(small,321),small)
+        middle=self.fixture(2050000)
+        kept=self.saved.bounded_saved_view(middle,321)
+        self.assertEqual(kept['races'][0]['abeken_shadow'],middle['races'][0]['abeken_shadow'])
+        with self.assertRaisesRegex(RuntimeError,'STILL_OVERSIZE'):
+            self.saved.bounded_saved_view(self.fixture(2400000),321)
+
+    def test_optional_null_triplet_only(self):
+        feed=self.fixture(2310000)
+        feed['races'][0].update(special_case_id='explicit',special_strength='STANDARD',strong_mark=False)
+        view=self.saved.bounded_saved_view(feed,321)
+        self.assertIs(view['races'][0]['strong_mark'],False)
+        self.assertNotIn('strong_mark',view['races'][1])
+
+    def test_rejects_bad_provenance_actual_money_flag_drift_and_later_state(self):
+        import copy
+        base=self.fixture(2301512)
+        for edit in (
+          lambda f:f.update(SNAPSHOT_CLASS='RESCUE'),
+          lambda f:f['daily_runtime'].update(authority_sha256='0'*64),
+          lambda f:f['races'][0]['three_engine_score']['p3'].update(investment=0),
+          lambda f:f['races'][1]['abeken_shadow'].update(p3_input_used=0),
+          lambda f:f['races'][2].update(predeadline={'locked':True}),
+          lambda f:f['races'][3].update(key=f['races'][4]['key']),
+          lambda f:f['three_engine_comparison'].update(status='SCORED'),
+          lambda f:f['source'].update(run_id=333)):
+            x=copy.deepcopy(base)
+            edit(x)
+            with self.assertRaises(RuntimeError):
+                self.saved.bounded_saved_view(x,321)
+
+
 if __name__ == '__main__':
     unittest.main()
