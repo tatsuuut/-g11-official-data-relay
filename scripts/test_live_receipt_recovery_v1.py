@@ -87,6 +87,7 @@ class Integration(f.ReceiptTests):
         # Don't depend on the host's free space for these small synthetic files.
         with patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=24 * 1024**3)):
             side.inspect_full(DAY)
+        side.require_inspected(DAY)
         self.assertTrue(f.BEFORE.is_file())
 
     def archive(self):
@@ -385,6 +386,42 @@ class Integration(f.ReceiptTests):
         with self.assertRaises(ValueError):
             side.verify(DAY, 'true', key)
         self.visibility.assert_not_called()
+
+    def test_inspection_cannot_be_reused_with_another_cipher_or_inventory(self):
+        self.archive()
+        self.published()
+        for path in [side.BEFORE, f.PROOF, side.INSPECTED]:
+            original = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.assertRaises((ValueError, KeyError)):
+                side.require_inspected(DAY)
+            path.write_bytes(original)
+        with patch.dict(os.environ, {'GITHUB_RUN_ID': '43'}), self.assertRaises(ValueError):
+            side.require_inspected(DAY)
+
+    def test_real_bounded_inspection_receives_only_a_passphrase_descriptor(self):
+        if not self.gpg:
+            self.skipTest('agent unavailable locally, real encryption required by CI')
+        self.archive()
+        secret = publication.secret()
+        env = {k: os.environ[k] for k in ('PATH', 'HOME', 'RUNNER_TEMP', 'GITHUB_REPOSITORY',
+               'GITHUB_REF', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')}
+        with ck.secret_pipe(secret) as fd, patch.dict(os.environ, env, clear=True), \
+                patch.object(shutil, 'disk_usage', return_value=SimpleNamespace(free=24 * 1024**3)):
+            side.inspect_full(DAY, fd=os.dup(fd))
+            side.require_inspected(DAY)
+        self.assertEqual(json.loads(side.BEFORE.read_bytes())['inventory'], self.base)
+
+    def test_historical_request_ignores_only_future_day_sidecars(self):
+        with patch.dict(os.environ, {'G11_RECEIPT_DAY': f.OTHER}):
+            side.guard_latest(FULL.replace(DAY, f.OTHER))
+        with patch.dict(os.environ, {'G11_RECEIPT_DAY': DAY}), self.assertRaises(ValueError):
+            side.guard_latest(FULL.replace(DAY, f.OTHER))
+
+    def test_morning_legacy_checkpoint_is_newer_than_prior_day(self):
+        side.guard_latest('g11-state-v3-' + NEXT + '-44')
+        with self.assertRaises(ValueError):
+            side.guard_latest('g11-state-v3-' + DAY + '-39')
 
 
 def load_tests(loader, tests, pattern):

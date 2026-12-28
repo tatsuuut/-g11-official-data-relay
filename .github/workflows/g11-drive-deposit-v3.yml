@@ -1300,13 +1300,13 @@ jobs:
           # Receipt recovery uses an exact P3 cohort. Keep the original sets below.
           RECEIPT_HELPER = 'scripts/live_receipt_v1.py'
           RECEIPT_READER = {
-              '.github/workflows/g11-free-runner.yml': 'f690514bf139ceed7f782a457802e7e8d110c9ce',
-              '.github/workflows/g11-morning-rescue.yml': 'd951607606e3655ce98181cd4b5d8e2c1caf1ca9',
-              RECEIPT_HELPER: '19f9390b3702375821a1eb1507a8dec130c505dc',
+              '.github/workflows/g11-free-runner.yml': '25fa301d2164eb38c8e796f7446ae041ab5d5eae',
+              '.github/workflows/g11-morning-rescue.yml': 'fca183f447dcbe463e9aef8e16a2111b437cc93f',
+              RECEIPT_HELPER: '52304912fbbe5ee9adc297c8eb7eacf777a0dad8',
               'scripts/compact_publication_checkpoint_v1.py': '7c173ad5cf618d90a2012db705db35e0ba4b2d0d',
               'scripts/compact_runtime_recovery_v1.py': '8b7a305138f7e7783806ec865cdbd49f56e55142',
           }
-          RECEIPT_WRITER = '7a626e1d50f81d0ea5586cc6f4beac755b48c442'
+          RECEIPT_WRITER = 'e527336596eb4da182d10ebcd8ef43d7c7543822'
 
           class _Unreviewed(RuntimeError):
               """Only a complete, well-formed but unregistered source version."""
@@ -1515,7 +1515,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'c53bc9adb1ca904109d817ab857875de6f4d38429506a4c11f2a03c746a4a803  chooser.py' | sha256sum -c --status
+          echo '7bba92f5d942ced439fe644cd10062631a081a418cad9886473115e43679ef44  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1813,7 +1813,7 @@ jobs:
           88d7169c1f87c26a77c486d9d4cc181a394dc67a046a97d97781fc54e66aad3c  sender.py
           7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          c53bc9adb1ca904109d817ab857875de6f4d38429506a4c11f2a03c746a4a803  chooser.py
+          7bba92f5d942ced439fe644cd10062631a081a418cad9886473115e43679ef44  chooser.py
           0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py
           G11SUM
           )

@@ -153,6 +153,7 @@ jobs:
         env:
           GH_TOKEN: ${{github.token}}
           G11_RECEIPT_READER: ${{steps.due.outputs.phase!='dry-run'&&'1'||''}}
+          G11_RECEIPT_DAY: ${{steps.due.outputs.operational_date}}
           G11_RECEIPT_HIT: ${{steps.receipt-read.outputs.cache-hit}}
           G11_RECEIPT_MATCHED: ${{steps.receipt-read.outputs.cache-matched-key}}
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}

@@ -25,6 +25,7 @@ OUT = Path('.relay-output')
 CIPHER = Path('.relay-cache/state.tgz.gpg')
 SIDE = OUT / 'site-receipt.gpg'
 BEFORE = OUT / 'receipt-before.json'
+INSPECTED = OUT / 'receipt-inspected.json'
 MODES = OUT / 'receipt-source-modes.json'
 EXPECTED = OUT / 'receipt-expected.json'
 ROW = OUT / 'restored-receipt.json'
@@ -91,21 +92,39 @@ def prepare(day, root=ROOT):
     ck.atomic_json(BEFORE, {'full': full, 'inventory': ck.validate_inventory(ck.snapshot_state(root))})
 
 
-def inspect_full(day):
-    """Use the actual authenticated readback and the ordinary extractor, including P3.
+def inspect_full(day, *, fd=None):
+    """Use the actual encrypted checkpoint and the ordinary extractor, including P3.
 
     Mode changes during extraction must disqualify omission too. Do not infer
     the inventory from the live tree, or alter the previous recovery base.
     """
-    key(day)
+    full = key(day)
     require(MODES.is_file(), 'MODES')
     scratch = os.environ['RUNNER_TEMP']
     require(shutil.disk_usage(scratch).free >= 2 * CIPHER.stat().st_size + 12 * 1024**3, 'SPACE')
+    cipher = ck.file_sha(CIPHER)
     with tempfile.TemporaryDirectory(dir=scratch) as folder:
         archive, root = Path(folder) / 'check.gz', Path(folder) / 'state'
-        publication.decrypt(CIPHER, archive)
+        if fd is None:
+            publication.decrypt(CIPHER, archive)
+        else:
+            # The background check receives one passphrase descriptor. Only
+            # GPG reads it, and no repository or Actions token is inherited.
+            with os.fdopen(fd, 'rb') as pipe:
+                subprocess.run(['gpg', '--batch', '--yes', '--pinentry-mode', 'loopback',
+                                '--passphrase-fd', str(pipe.fileno()), '--decrypt', '--output',
+                                str(archive), str(CIPHER)], pass_fds=(pipe.fileno(),),
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         publication.extract_complete_state(archive, root)
         prepare(day, root)
+    ck.atomic_json(INSPECTED, {'full': full, 'cipher': cipher, 'inventory': ck.file_sha(BEFORE)})
+
+
+def require_inspected(day):
+    proof = json.loads(read(INSPECTED))
+    require(proof['full'] == key(day) and proof['inventory'] == ck.file_sha(BEFORE)
+            and read(OUT / 'publication-state.sha256') ==
+            (proof['cipher'] + '  ' + str(CIPHER) + '\n').encode(), 'INSPECTION')
 
 
 def evidence(day, ack, body_sha):
@@ -286,7 +305,8 @@ def receipt_committed(run, day):
     require(len(source) == 1, 'SOURCE_JOB')
     job = source[0]
     require(job['run_id'] == int(run) and job['run_attempt'] == 1 and job['head_branch'] == 'main'
-            and job['workflow_name'] in ('runtime sync', 'LIVE-predeadline-' + day, 'LIVE-predeadline-')
+            and job['workflow_name'] in ('runtime sync', 'LIVE-predeadline-' + day, 'LIVE-predeadline-',
+                                         'LIVE-auto-' + day, 'LIVE-auto-')
             and job['status'] == 'completed', 'SOURCE_HISTORY')
     save = [s for s in job['steps'] if s['name'] == 'Persist complete state before publication']
     require(len(save) == 1, 'SOURCE_HISTORY')
@@ -317,6 +337,9 @@ def guard_latest(base_key):
         if not m or row['ref'] != 'refs/heads/main':
             continue
         day, run = m.groups()
+        requested = os.environ.get('G11_RECEIPT_DAY')
+        if requested and day > requested:
+            continue
         require(selected and ((selected[2], int(selected[3])) > (day, int(run))
                 or (selected[2] == day and selected[3] == run and selected[1] == 'published'
                     and base_key in (m[0][len(PREFIX):], 'g11-state-v4-published-' + day + '-' + run))),
@@ -332,13 +355,17 @@ def main(mode, day):
     env = os.environ
     if mode == 'modes':
         record_modes(day)
+    elif mode == 'inspect':
+        require('G11_PRIVATE_REPO_TOKEN' not in env and 'GH_TOKEN' not in env
+                and 'ACTIONS_ID_TOKEN_REQUEST_TOKEN' not in env, 'INSPECTION_SCOPE')
+        inspect_full(day, fd=3)
     elif mode == 'seal':
         ack = env['G11_EXTRA_FEED']
         require(re.fullmatch('[a-f0-9]{64}', ack) and
                 read(OUT / 'hot-delta-accepted', 65) == (ack + '\n').encode(), 'ACK_BINDING')
         proof = json.loads(read(OUT / 'compact-publication-proof.json'))
         publication.authorize(proof, day, env['GITHUB_RUN_ID'], datetime.now(publication.JST))
-        inspect_full(day)
+        require_inspected(day)
         set_output('key=' + seal(day))
     elif mode == 'verify':
         if verify(day, env['G11_RECEIPT_HIT'], env['G11_RECEIPT_MATCHED']):

@@ -234,6 +234,7 @@ jobs:
         env:
           GH_TOKEN: ${{github.token}}
           G11_RECEIPT_READER: ${{steps.scheduled.outputs.phase!='dry-run'&&inputs.phase!='night-transport'&&env.G11_NIGHT_TRANSPORT_ONLY!='true'&&steps.scheduled.outputs.phase!='repair-20260928'&&'1'||''}}
+          G11_RECEIPT_DAY: ${{steps.scheduled.outputs.operational_date}}
           G11_RECEIPT_HIT: ${{steps.receipt-read.outputs.cache-hit}}
           G11_RECEIPT_MATCHED: ${{steps.receipt-read.outputs.cache-matched-key}}
           G11_RECEIPT_PENDING: ${{steps.checkpoint-choice.outputs.delta_key}}
@@ -943,6 +944,9 @@ jobs:
             --output "${encrypted}"
           exec 3<&-
           test -s "${encrypted}"
+          if [ -s .relay-output/receipt-source-modes.json ] && [ -s .relay-output/compact-publication-proof.json ]; then
+            env -i RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" PATH="$PATH" HOME="$HOME" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" timeout -k 3s 125s nice -n 12 python3 -B -S scripts/live_receipt_v1.py inspect "${G11_SHARE_P3_DAY}" 3<<<"${G11_PRIVATE_REPO_TOKEN}" </dev/null >.relay-output/receipt-inspect.log 2>&1 &
+          fi
           echo 'ready=true' >> "${GITHUB_OUTPUT}"
       - name: Save only encrypted runtime state
         if: >-
@@ -1821,7 +1825,12 @@ jobs:
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
           G11_EXTRA_FEED: ${{steps.critical-retry.outputs.feed_sha}}
-        run: timeout -k 3s 115s python3 -S scripts/live_receipt_v1.py seal '${{steps.due.outputs.operational_date}}'
+        run: |
+          if [ ! -s .relay-output/receipt-inspected.json ]; then
+            echo G11_LIVE_RECEIPT=KEEP_FULL_INSPECTION_UNAVAILABLE
+            exit 0
+          fi
+          timeout -k 3s 45s python3 -S scripts/live_receipt_v1.py seal '${{steps.due.outputs.operational_date}}'
       - name: Save only the sealed LIVE receipt
         id: receipt-save
         if: steps.receipt-seal.outcome=='success'&&steps.receipt-seal.outputs.key!=''
