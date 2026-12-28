@@ -1,16 +1,14 @@
 name: G11 encrypted Drive backup
 run-name: G11 Drive ${{ github.event_name == 'workflow_dispatch' && 'isolated test' || 'backup' }}
 on:
-  # Single owner update for the 2026-12-28 DAY window. No dispatch inputs.
-  push:
-    branches: [main]
-    paths: ['.github/workflows/g11-drive-deposit-v3.yml']
   workflow_dispatch:
   workflow_run:
-    workflows: ["runtime sync", "G11 morning rescue"]
+    workflows: ["runtime sync", "G11 morning rescue", "G11 PREDEADLINE critical watchdog"]
     types: [completed]
     branches: [main]
   schedule:
+    # Extra NIGHT-only searches at 22:37 and 00:37 JST, before morning turnover.
+    - cron: "37 13,15 * * *"
     - cron: "13 14,16 * * *"
     # Previous operating night only. Wait out the 06:00 JST recovery cutoff
     # and the Dec 28 DAY trial. One original plus one retry, once per slot.
@@ -33,13 +31,16 @@ jobs:
         (github.event_name == 'workflow_dispatch' && github.actor_id == '320783670') ||
         (vars.G11_DRIVE_ENABLED == '1' && (
           github.event_name == 'schedule' ||
-          (github.event_name == 'push' &&
-           github.actor_id == '320783670' && github.run_attempt == 1 &&
-           github.event.before == '4fd205f242fab1c333cf8799303c817b4ba5f2b7' &&
-           github.event.after == github.sha &&
-           github.event.head_commit.message == 'Read the authenticated source job log through the Actions log endpoint') ||
           (github.event_name == 'workflow_run' &&
            (github.event.workflow_run.workflow_id == 356761626 ||
+            (github.event.workflow_run.workflow_id == 372006886 &&
+             github.event.workflow_run.path == '.github/workflows/g11-predeadline-critical-watchdog.yml' &&
+             github.event.workflow_run.event == 'schedule' &&
+             (contains(github.event.workflow_run.updated_at, 'T13:') ||
+              contains(github.event.workflow_run.updated_at, 'T14:') ||
+              contains(github.event.workflow_run.updated_at, 'T15:') ||
+              contains(github.event.workflow_run.updated_at, 'T16:') ||
+              contains(github.event.workflow_run.updated_at, 'T17:'))) ||
             (github.event.workflow_run.workflow_id == 469744266 &&
              github.event.workflow_run.event == 'workflow_dispatch' &&
              github.event.workflow_run.display_title == 'LIVE-morning-rescue-2026-12-28')) &&
@@ -715,8 +716,8 @@ jobs:
               need(re.fullmatch(r'g11-state-v4-published-\d{4}-\d\d-\d\d-[1-9][0-9]*',key),'name')
               page=call('/repos/'+REPO+'/actions/caches?per_page=100&key='+key,E['GH_TOKEN'])
               rows=page['actions_caches']
-              if info['tier']=='DAY' and page['total_count']==0 and rows==[]:
-                  print('G11_DAY_FINAL_UNAVAILABLE',info['day'],'source_run',info['run'])
+              if page['total_count']==0 and rows==[]:
+                  print('G11_FINAL_UNAVAILABLE',info['tier'],info['day'],'source_run',info['run'])
               need(0<len(rows)==page['total_count']<=100 and len({r['id'] for r in rows})==len(rows),'inventory')
               # The relay writes a pre-publication checkpoint under the same prefix.
               # It is never an alternative to the final, receipt-bearing state.
@@ -735,7 +736,7 @@ jobs:
               return {k:r[k] for k in ('id','ref','key','version','size_in_bytes','created_at')}
           G11PY
           cd "$RUNNER_TEMP"
-          echo '7028271b7e56629f236dee3b6ef733ae50c0d9bcb122e2d1baeed05f37f44508  inventory.py' | sha256sum -c --status
+          echo '01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py' | sha256sum -c --status
       - name: Prepare rescue.py
         shell: bash
         run: |
@@ -1183,6 +1184,17 @@ jobs:
 
           E=os.environ
           SWEEP='23 3,8 * * *'
+          EXTRA_NIGHT='37 13,15 * * *'
+
+          def before_morning(now):
+              here=now.astimezone(JST)
+              return here.hour>=22 or here.time()<dt.time(2,15)
+
+          def watchdog_due(now,finished):
+              # This completion is a clock only. It must belong to the same overnight window.
+              then=stamp(finished).astimezone(JST)
+              return (then<=now and before_morning(then) and before_morning(now)
+                      and slot_date(then,'NIGHT')==slot_date(now,'NIGHT'))
 
           def rescue_window(now):
               return 12<=now.astimezone(JST).hour<21
@@ -1215,6 +1227,9 @@ jobs:
           def due_slot(now,trigger,title,cron):
               # Keep late cron deliveries out of other slots, including future years.
               trial=trial_open(now)
+              if cron==EXTRA_NIGHT:
+                  if trigger or not before_morning(now):return None
+                  return 'NIGHT',slot_date(now,'NIGHT').isoformat()
               if cron==SWEEP:
                   if trigger or not rescue_window(now):return None
                   return 'RESCUE',slot_date(now,'RESCUE').isoformat()
@@ -1271,14 +1286,15 @@ jobs:
                   need(not os.listdir('.'),'workspace')
                   trigger=int(E.get('SOURCE_RUN','') or 0)
                   title=E.get('SOURCE_TITLE','') if trigger else ''
-                  slot=due_slot(now,trigger,title,E.get('SOURCE_CRON',''))
-                  if E.get('GITHUB_EVENT_NAME')=='push':
-                      need(E['GITHUB_ACTOR_ID']=='320783670' and E['GITHUB_RUN_ATTEMPT']=='1'
-                           and not trigger and not E.get('SOURCE_CRON'), 'trial_origin')
-                      if not trial_open(now) or slot!=('DAY',TRIAL):
-                          print('G11_DAY_WINDOW_CLOSED');return
-                      print('G11_DAY_CATCH_UP',TRIAL)
-                      trigger=52143502718
+                  if E.get('SOURCE_WORKFLOW')=='372006886':
+                      need(E.get('GITHUB_EVENT_NAME')=='workflow_run' and trigger>0
+                           and not E.get('SOURCE_CRON'),'clock')
+                      if not watchdog_due(now,E['SOURCE_UPDATED']):
+                          print('G11_OUTSIDE_NIGHT_SEARCH');return
+                      trigger,title=0,''
+                      slot=due_slot(now,0,'',EXTRA_NIGHT)
+                  else:
+                      slot=due_slot(now,trigger,title,E.get('SOURCE_CRON',''))
                   if not slot:
                       print('G11_NIGHT_ONLY');return
                   tier,day=slot
@@ -1295,8 +1311,6 @@ jobs:
                   if existing['state']=='done':
                       print('G11_SLOT_ALREADY_VERIFIED',stored,day);return
                   if existing['state'] in ('upload','verify'):
-                      if E.get('GITHUB_EVENT_NAME')=='push':
-                          need(existing.get('run')==trigger,'different_generation')
                       tier=stored
                       trigger=existing['run']
                       need(type(trigger) is int and trigger>0,'pending')
@@ -1306,10 +1320,6 @@ jobs:
                       need(existing['state']=='empty','resume')
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
                   info,key,start,end=proof
-                  if E.get('GITHUB_EVENT_NAME')=='push':
-                      need(info['run']==52143502718 and info['job']==161237699042 and
-                           info['commit']=='482074a0e297bd352550f874fe0392588c323a78','original')
-                      print('G11_DAY_SOURCE_SELECTED',info['run'])
                   if tier=='RESCUE' and existing['state']=='empty':
                       need(not trigger and info['tier'] in ('NIGHT','RESCUE'),'sweep')
                       tier=info['tier']
@@ -1345,7 +1355,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'bf642b87967e7fa57b905bcfa7dcf7708c01168d11bf0badc82e8e7878bf4b6e  backup.py' | sha256sum -c --status
+          echo '606f729de069ae914a5e099fc01117fd1f133cddbe500b6d7e98ab121d1692a8  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1360,6 +1370,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+          SOURCE_UPDATED: ${{ github.event.workflow_run.updated_at }}
           SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
           SOURCE_CRON: ${{ github.event.schedule }}
           G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
@@ -1392,10 +1404,10 @@ jobs:
           aab3588622d281ac8a9e7ac529440beaf9b8d262ef481a0be49b7df7f68017ba  night.py
           11c9dc27e8a2ce5ce8d00448d1624ab5acd1601722a98ca6a0908853a785efc0  selection.py
           6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
-          7028271b7e56629f236dee3b6ef733ae50c0d9bcb122e2d1baeed05f37f44508  inventory.py
+          01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
           7d50147f394dea079d30bd74917a8b6edf64a9cdcee82e1811c3bd8c709b062b  chooser.py
-          bf642b87967e7fa57b905bcfa7dcf7708c01168d11bf0badc82e8e7878bf4b6e  backup.py
+          606f729de069ae914a5e099fc01117fd1f133cddbe500b6d7e98ab121d1692a8  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
