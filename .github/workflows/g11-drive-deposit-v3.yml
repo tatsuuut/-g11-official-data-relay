@@ -1,9 +1,12 @@
 name: G11 encrypted Drive backup
 run-name: G11 Drive ${{ github.event_name == 'workflow_dispatch' && 'isolated test' || 'backup' }}
 on:
+  push:
+    branches: [main]
+    paths: [ops/morning-start.txt, ops/morning-wake.txt]
   workflow_dispatch:
   workflow_run:
-    workflows: ["runtime sync", "G11 morning rescue", "G11 PREDEADLINE critical watchdog"]
+    workflows: ["runtime sync", "G11 morning rescue", "G11 PREDEADLINE critical watchdog", "runtime completion dispatch"]
     types: [completed]
     branches: [main]
   schedule:
@@ -18,18 +21,274 @@ on:
 permissions:
   actions: read
   contents: read
-concurrency:
-  group: g11-verified-drive-v3
-  cancel-in-progress: false
 jobs:
-  encrypted:
+  clock:
     if: >-
       github.repository == 'tatsuuut/-g11-official-data-relay' &&
-      github.repository_id == '1367703708' &&
+      github.repository_id == '1367703708' && github.repository_owner_id == '320783670' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      vars.G11_DRIVE_ENABLED == '1' &&
+      ((github.event_name == 'push' && github.actor_id == '320783670') ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.workflow_id == 357927561 &&
+        github.event.workflow_run.path == '.github/workflows/g11-explicit-night-dispatcher.yml' &&
+        github.event.workflow_run.head_repository.id == 1367703708 &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.run_attempt == 1 &&
+        github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    cache-mode: read
+    outputs:
+      day: ${{ steps.route.outputs.day }}
+      kind: ${{ steps.route.outputs.kind }}
+    steps:
+      - name: Prepare clock_gate.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -z "${RUNNER_DEBUG:-}"
+          cat > "$RUNNER_TEMP/clock_gate.py" <<'G11PY'
+          """Read-only NIGHT clocks. These hints never identify a deposit source."""
+          import datetime as dt
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+          import time
+
+          JST = dt.timezone(dt.timedelta(hours=9))
+          ONE = dt.timedelta(days=1)
+          REPO = 'tatsuuut/-g11-official-data-relay'
+          OWNER = 320783670
+          MAIN = 'refs/heads/main'
+          WF = '.github/workflows/'
+          RUNS = 'actions/runs/'
+          DISPATCH = WF+'g11-explicit-night-dispatcher.yml'
+          WAKE = WF+'g11-morning-wake.yml'
+          RUNTIME = WF+'g11-free-runner.yml'
+          ACTIVE = ('in_progress','queued','pending','waiting','requested')
+
+
+          def need(ok):
+              if not ok:
+                  raise ValueError('CLOCK_HOLD')
+
+
+          def get(path):
+              c = http.client.HTTPSConnection('api.github.com',timeout=15)
+              try:
+                  c.request('GET','/repos/'+REPO+'/'+path,headers={'User-Agent':'g11-drive-clock',
+                      'Accept':'application/vnd.github+json','Accept-Encoding':'identity',
+                      'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+                  r = c.getresponse()
+                  need(r.status==200 and not r.getheader('Link'))
+                  data = r.read(4194305)
+                  need(len(data)<=4194304)
+                  return json.loads(data)
+              finally:
+                  c.close()
+
+
+          def stamp(s):
+              t = dt.datetime.fromisoformat(s)
+              need(t.tzinfo is not None)
+              return t.astimezone(JST)
+
+
+          def pin(s):
+              need(re.fullmatch('[0-9a-f]{40}',s) and s!='0'*40)
+              return s
+
+
+          def repo(r):
+              need(r['id']==1367703708 and r['full_name']==REPO)
+
+
+          def ident(r,wid,path):
+              repo(r['repository'])
+              repo(r['head_repository'])
+              need(type(r['id']) is int and 0<r['id']<2**63 and r['workflow_id']==wid
+                   and r['path']==path and r['head_branch']=='main'
+                   and type(r['run_attempt']) is int and r['run_attempt']==1)
+              pin(r['head_sha'])
+
+
+          def reviewed(sha,pins,query):
+              tree = query('git/trees/'+pin(sha)+'?recursive=1')
+              need(tree['truncated'] is False)
+              left = set(pins)
+              for item in tree['tree']:
+                  name = item['path']
+                  if name in pins:
+                      need(name in left and item['mode']=='100644' and item['type']=='blob'
+                           and item['sha']==pins[name])
+                      left.remove(name)
+              need(not left)
+
+
+          def dispatch(ev,query,now):
+              need(ev['action']=='completed')
+              r = ev['workflow_run']
+              ident(r,357927561,DISPATCH)
+              need(r['status']=='completed' and r['conclusion']=='success' and r['event']=='schedule')
+              when = stamp(r['updated_at'])
+              need(stamp(r['created_at'])<=when<=now)
+              day = when.date()-ONE if when.hour<6 else when.date()
+              until = dt.datetime.combine(day+ONE,dt.time(6),JST)
+              if not (when.hour<6 or when.hour>=22) or now>=until:
+                  return None
+              live = query(RUNS+str(r['id']))
+              ident(live,357927561,DISPATCH)
+              need(all(live[k]==r[k] for k in ('id','head_sha','status','conclusion','event','updated_at','created_at')))
+              reviewed(r['head_sha'],{DISPATCH:'a04ca866800dba1b52848f7418ecfd8627a89a4c'},query)
+              return day, until
+
+
+          def push(ev,env,query,received,now):
+              need(ev['sender']['id']==OWNER and env['GITHUB_ACTOR_ID']==str(OWNER)
+                   and ev['ref']==MAIN and ev['forced'] is ev['created'] is ev['deleted'] is False)
+              sha, old = pin(ev['after']), pin(ev['before'])
+              h = ev['head_commit']
+              need(old!=sha==env['GITHUB_SHA']==h['id'])
+              obj = query('commits/'+sha)
+              parent, = obj['parents']
+              f, = obj['files']
+              tag = {'ops/morning-start.txt':'start','ops/morning-wake.txt':'wake'}[f['filename']]
+              need(obj['sha']==sha and parent['sha']==old and f['status']=='modified')
+              day = received.date()
+              message = '[g11-morning-'+tag+'] '+day.isoformat()
+              need(h['message']==obj['commit']['message']==message)
+              when = stamp(h['timestamp'])
+              need(when==stamp(obj['commit']['committer']['date']) and when<=received<=now)
+              normal = tag=='start'
+              start = dt.datetime.combine(day,dt.time(2,15 if normal else 17),JST)
+              until = dt.datetime.combine(day,dt.time(8) if normal else dt.time(7,35),JST)
+              if when<start or now>=until:
+                  return None
+              # Git object identity for the exact YYYY-MM-DD + LF. Require a plain file.
+              marker = hashlib.sha1(('blob 11\0'+day.isoformat()+'\n').encode()).hexdigest()
+              need(f['sha']==marker)
+              reviewed(sha,{f['filename']:marker,WAKE:'87e3e068bd158bf9400ff38cec03453849edd13a'},query)
+              return day-ONE, until
+
+
+          def target(r,day,now):
+              if r['run_attempt']!=1:
+                  return False
+              ident(r,356761626,RUNTIME)
+              created = stamp(r['created_at'])
+              need(created<=now)
+              if created.date() not in (day,day+ONE):
+                  return False
+              # The source workflow assigns yesterday to pre-02:00 undated dispatches.
+              if r['event']=='workflow_dispatch':
+                  title = r['display_title']
+                  return title=='LIVE-night-'+day.isoformat() or (
+                      title=='LIVE-night-' and created.date()-ONE*int(created.hour<2)==day)
+              if r['event']=='schedule' and r.get('run_started_at'):
+                  started = stamp(r['run_started_at'])
+                  return started.hour<2 and started.date()==day+ONE
+              return False
+
+
+          def wait_active(day,until,query,clock,sleep):
+              # A clock may fire immediately after requesting NIGHT. Poll only a real first attempt.
+              for status in ACTIVE:
+                  if clock()>=until:
+                      return False
+                  page = query('actions/workflows/356761626/runs?branch=main&per_page=100&status='+status)
+                  rows = page['workflow_runs']
+                  need(len(rows)==page['total_count']<=100)
+                  active = [r for r in rows if r['status']==status and target(r,day,clock())]
+                  if not active:
+                      continue
+                  r, = active
+                  cutoff = min(until,clock()+dt.timedelta(minutes=30))
+                  for _ in range(30):
+                      if clock()+dt.timedelta(seconds=60)>cutoff:
+                          break
+                      sleep(60)
+                      if clock()>=until:
+                          return False
+                      row = query(RUNS+str(r['id']))
+                      need(all(row[k]==r[k] for k in ('id','head_sha','created_at','event'))
+                           and target(row,day,clock()))
+                      if row['status']=='completed':
+                          break
+                      need(row['status'] in ACTIVE)
+                  break
+              return clock()<until
+
+
+          def admit(env,event,query,clock,sleep):
+              repo(event['repository'])
+              need(event['repository']['owner']['id']==OWNER and
+                   env['GITHUB_REPOSITORY']==REPO and env['GITHUB_REPOSITORY_ID']=='1367703708'
+                   and env['GITHUB_REPOSITORY_OWNER_ID']==str(OWNER) and env['GITHUB_REF']==MAIN
+                   and env['GITHUB_RUN_ATTEMPT']=='1' and env['RUNNER_ENVIRONMENT']=='github-hosted'
+                   and not env.get('RUNNER_DEBUG') and env['GITHUB_WORKFLOW_SHA']==pin(env['GITHUB_SHA']))
+              name = env['GITHUB_EVENT_NAME']
+              need(name in ('push','workflow_run') and re.fullmatch('[1-9][0-9]{0,18}',env['GITHUB_RUN_ID']))
+              own = query(RUNS+env['GITHUB_RUN_ID'])
+              ident(own,468876900,WF+'g11-drive-deposit-v3.yml')
+              need(str(own['id'])==env['GITHUB_RUN_ID'] and own['event']==name and own['head_sha']==env['GITHUB_SHA'])
+              received = stamp(own['created_at'])
+              now = clock()
+              need(received<=now)
+              if name=='push':
+                  key = 'push'
+                  slot = push(event,env,query,received,now)
+              else:
+                  key = 'dispatch'
+                  slot = dispatch(event,query,received)
+              if slot:
+                  day,until = slot
+                  need(day>=dt.date(2026,12,26))
+                  if wait_active(day,until,query,clock,sleep):
+                      return day.isoformat(),key
+
+
+          def main():
+              with open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8') as f:
+                  event = json.load(f)
+              result = admit(os.environ,event,get,lambda:dt.datetime.now(JST),time.sleep)
+              if result:
+                  day,kind = result
+                  with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                      f.write('day='+day+'\nkind='+kind+'\n')
+              else:
+                  print('G11_CLOCK_OUTSIDE_WINDOW')
+
+
+          if __name__=='__main__':
+              try:
+                  main()
+              except Exception:
+                  print('G11_CLOCK_HOLD')
+                  raise SystemExit(1)
+          G11PY
+          cd "$RUNNER_TEMP"
+          echo '50af4caff75e558fe9b8ce2b56312b7d7b23e8776ab77753493eaa558e8b8bcf  clock_gate.py' | sha256sum -c --status
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -IBS "$RUNNER_TEMP/clock_gate.py"
+  encrypted:
+    needs: clock
+    concurrency:
+      group: g11-verified-drive-v3
+      cancel-in-progress: false
+    if: >-
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      !cancelled() && github.repository_id == '1367703708' &&
       github.repository_owner_id == '320783670' &&
       github.ref == 'refs/heads/main' && (
         (github.event_name == 'workflow_dispatch' && github.actor_id == '320783670') ||
         (vars.G11_DRIVE_ENABLED == '1' && (
+          (needs.clock.result == 'success' && needs.clock.outputs.day != '' &&
+           (needs.clock.outputs.kind == 'push' || needs.clock.outputs.kind == 'dispatch')) ||
           github.event_name == 'schedule' ||
           (github.event_name == 'workflow_run' &&
            (github.event.workflow_run.workflow_id == 356761626 ||
@@ -74,6 +333,14 @@ jobs:
       deployment: false
     cache-mode: read
     timeout-minutes: 105
+    env:
+      CLOCK_DAY: ${{ needs.clock.outputs.day }}
+      CLOCK_KIND: ${{ needs.clock.outputs.kind }}
+      CLOCK_WAKE: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, '[g11-morning-wake] ') }}
+      SOURCE_RUN: ${{ github.event.workflow_run.id }}
+      SOURCE_WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+      SOURCE_UPDATED: ${{ github.event.workflow_run.updated_at }}
+      SOURCE_CRON: ${{ github.event.schedule }}
     steps:
       - name: Prepare night.py
         shell: bash
@@ -1267,6 +1534,30 @@ jobs:
               print('G11_DRIVE_FULL_VERIFIED',info['tier'],info['day'],'source_run',info['run'],
                     'checked_bytes',m['size'],'sha256',m['sha'])
 
+          def routed_clock(now):
+              kind=E.get('CLOCK_KIND','')
+              event=E.get('GITHUB_EVENT_NAME')
+              if not kind:
+                  need(event!='push' and E.get('SOURCE_WORKFLOW')!='357927561','unaudited_clock')
+                  return None
+              need(E.get('GITHUB_RUN_ATTEMPT')=='1' and not E.get('SOURCE_CRON'),'clock_attempt')
+              day=E['CLOCK_DAY']
+              if kind=='push':
+                  need(event=='push' and not E.get('SOURCE_RUN') and not E.get('SOURCE_WORKFLOW'),'push')
+                  wake=E['CLOCK_WAKE']
+                  need(wake in ('true','false'),'marker')
+                  lo,hi=(137,455) if wake=='true' else (135,480)
+                  need(lo<=60*now.hour+now.minute<hi,'closed')
+              else:
+                  need(kind=='dispatch' and event=='workflow_run' and E.get('SOURCE_WORKFLOW')=='357927561'
+                       and int(E['SOURCE_RUN'])>0 and (now.hour>=22 or now.hour<6),'dispatch')
+                  then=stamp(E['SOURCE_UPDATED']).astimezone(JST)
+                  need(then<=now and (then.hour>=22 or then.hour<6) and
+                       slot_date(then,'NIGHT').isoformat()==day,'stale')
+              need(day==slot_date(now,'NIGHT').isoformat(),'day')
+              return 'NIGHT',day
+
+
           def main(stage):
               need(E['GITHUB_REF']=='refs/heads/main' and E['GITHUB_REPOSITORY_ID']=='1367703708'
                    and E['GITHUB_REPOSITORY']==REPO and E['RUNNER_ENVIRONMENT']=='github-hosted'
@@ -1286,7 +1577,10 @@ jobs:
                   need(not os.listdir('.'),'workspace')
                   trigger=int(E.get('SOURCE_RUN','') or 0)
                   title=E.get('SOURCE_TITLE','') if trigger else ''
-                  if E.get('SOURCE_WORKFLOW')=='372006886':
+                  clock=routed_clock(now)
+                  if clock:
+                      trigger,title,slot=0,'',clock
+                  elif E.get('SOURCE_WORKFLOW')=='372006886':
                       need(E.get('GITHUB_EVENT_NAME')=='workflow_run' and trigger>0
                            and not E.get('SOURCE_CRON'),'clock')
                       if not watchdog_due(now,E['SOURCE_UPDATED']):
@@ -1303,6 +1597,8 @@ jobs:
                   existing=rpc(dict(op='status',m=dict(day=day,tier=tier)))
                   stored=existing.get('tier',tier)
                   need(stored==tier or {stored,tier}=={'NIGHT','RESCUE'},'tier')
+                  if clock and stored=='RESCUE':
+                      print('G11_CLOCK_SLOT_OCCUPIED',day);return
                   if stored=='RESCUE' and existing['state']!='empty':
                       late=choose(trigger,tier,now,title=title)
                       if late and late[0]['tier']=='NIGHT':
@@ -1343,6 +1639,8 @@ jobs:
                   f=Path(PAYLOAD)
                   need(os.listdir('.')==['.relay-cache'] and stat.S_ISDIR(f.parent.lstat().st_mode)
                        and os.listdir(f.parent)==['state.tgz.gpg'] and f.lstat().st_uid==os.getuid(),'file')
+                  new_clock=routed_clock(dt.datetime.now(JST))
+                  if new_clock:need(new_clock==(info['tier'],info['day']),'clock_drift')
                   submit(f,dict(info,cache=row['id']))
               else:raise ValueError()
 
@@ -1355,7 +1653,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '606f729de069ae914a5e099fc01117fd1f133cddbe500b6d7e98ab121d1692a8  backup.py' | sha256sum -c --status
+          echo 'dbf669a5d42748434cabacbd560e3ba25422fe8f0489fa90f3c9363365b643d1  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1369,11 +1667,7 @@ jobs:
         timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ github.event.workflow_run.id }}
-          SOURCE_WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
-          SOURCE_UPDATED: ${{ github.event.workflow_run.updated_at }}
           SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
-          SOURCE_CRON: ${{ github.event.schedule }}
           G11_ENDPOINT: ${{ secrets.G11_DRIVE_ENDPOINT_V3 }}
           G11_AUTH: ${{ secrets.G11_DRIVE_AUTH_V3 }}
         run: /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" choose
@@ -1407,7 +1701,7 @@ jobs:
           01300e9ba4023a7eb4ccec81bac50e87cf001129ed500001612016ac5c69e84c  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
           7d50147f394dea079d30bd74917a8b6edf64a9cdcee82e1811c3bd8c709b062b  chooser.py
-          606f729de069ae914a5e099fc01117fd1f133cddbe500b6d7e98ab121d1692a8  backup.py
+          dbf669a5d42748434cabacbd560e3ba25422fe8f0489fa90f3c9363365b643d1  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
