@@ -1535,10 +1535,17 @@ jobs:
                       if created.date().isoformat()<=day or created.hour<2:return False
               return True
 
+          def prevent_rescue(state,tier):
+              # Older receivers omit the flag. It only governs a new rescue reservation.
+              flag=state.get('prevent_rescue',False)
+              if type(flag) is not bool:raise _Hold('RESCUE_POLICY')
+              return flag and tier=='RESCUE' and state['state']=='empty'
+
           def guard_rescue(info):
               now=dt.datetime.now(JST)
               need(rescue_window(now) and info['day']==slot_date(now,'RESCUE').isoformat(),'rescue_window')
               state=rpc(dict(op='status',m=dict(day=info['day'],tier='RESCUE')))
+              if prevent_rescue(state,'RESCUE'):raise _Hold('RESCUE_DISABLED')
               if state['state'] in ('verify','upload','done'):
                   need(state.get('tier')=='RESCUE' and state['run']==info['run'],'resume_source')
                   return
@@ -1661,8 +1668,11 @@ jobs:
                   if day<'2026-12-26':
                       print('G11_BEFORE_START');return
                   existing=rpc(dict(op='status',m=dict(day=day,tier=tier)))
+                  blocked=prevent_rescue(existing,tier)
                   stored=existing.get('tier',tier)
                   need(stored==tier or {stored,tier}=={'NIGHT','RESCUE'},'tier')
+                  if existing['state']=='retired':
+                      print('G11_SLOT_RETIRED',stored,day);return
                   if clock and stored=='RESCUE':
                       print('G11_CLOCK_SLOT_OCCUPIED',day);return
                   if stored=='RESCUE' and existing['state']!='empty':
@@ -1683,8 +1693,10 @@ jobs:
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
                   info,key,start,end=proof
                   if tier=='RESCUE' and existing['state']=='empty':
-                      need(not trigger and info['tier'] in ('NIGHT','RESCUE'),'sweep')
+                      need(not trigger and info['tier'] in ('NIGHT','RESCUE') and info['day']==day,'sweep')
                       tier=info['tier']
+                      if tier=='RESCUE' and blocked:
+                          print('G11_DRIVE_SKIP RESCUE_DISABLED');return
                       if tier=='RESCUE' and not no_live_night(day):
                           print('G11_NIGHT_IN_PROGRESS',day);return
                   need(info['tier']==tier and info['day']==day,'day')
@@ -1719,7 +1731,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'bcd676964105d375debe9152bf6fba191cfedbb859f4e4b36b2b79b4f1995a92  backup.py' | sha256sum -c --status
+          echo '0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1767,7 +1779,7 @@ jobs:
           7d9c19bc54f6545e0f31d52822303af952f87b7c48cbae89e2652f770e7a8c29  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
           0681943fadd3553872a920ed53f951dcb2848bf0d4ce51298553dbefc7ec6ec2  chooser.py
-          bcd676964105d375debe9152bf6fba191cfedbb859f4e4b36b2b79b4f1995a92  backup.py
+          0adcf3095d61c932985661e4c89cbeed508f40f40196b73497747ac8b493b2ce  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
