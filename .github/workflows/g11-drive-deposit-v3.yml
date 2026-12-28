@@ -35,9 +35,9 @@ jobs:
           github.event_name == 'schedule' ||
           (github.event_name == 'push' &&
            github.actor_id == '320783670' && github.run_attempt == 1 &&
-           github.event.before == 'ecb1dc07c29118da195179ecfc91b2292b8740a6' &&
+           github.event.before == '6fa97010e7de0348f20eb0212cb3445e55362f66' &&
            github.event.after == github.sha &&
-           github.event.head_commit.message == 'Repair the December 28 DAY search after the early MORNING save') ||
+           github.event.head_commit.message == 'Bind the DAY recovery to the verified December 28 morning run') ||
           (github.event_name == 'workflow_run' &&
            (github.event.workflow_run.workflow_id == 356761626 ||
             (github.event.workflow_run.workflow_id == 469744266 &&
@@ -887,7 +887,9 @@ jobs:
           """Read-only GitHub discovery. No cache lookups or writes."""
           import datetime as dt
           import json
+          import re
           import subprocess
+          import time
 
           import rescue
 
@@ -914,9 +916,22 @@ jobs:
 
 
           def _gh(path):
-              return subprocess.run(['gh','api','--hostname','github.com',path],
-                  stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                  check=True,timeout=90).stdout.decode('utf-8')
+              # Fixed diagnostic codes only. No response, redirect or stderr in logs.
+              kind=('LOG' if path.endswith('/logs') else 'JOBS' if '/jobs?' in path
+                    else 'TREE' if '/git/trees/' in path else 'LIST' if '/workflows/' in path else 'RUN')
+              for attempt in range(2):
+                  res=subprocess.run(['gh','api','--hostname','github.com',path],
+                      stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                      check=False,timeout=90)
+                  if res.returncode==0:
+                      return res.stdout.decode('utf-8')
+                  match=re.search(rb'HTTP ([45][0-9]{2})\b',res.stderr)
+                  status=match.group(1).decode('ascii') if match else 'UNKNOWN'
+                  reason='RATE_LIMIT' if b'rate limit' in res.stderr.lower() else 'FAILED'
+                  print('G11_SOURCE_READ',kind,status,reason,flush=True)
+                  if attempt or reason=='RATE_LIMIT' or status not in ('500','502','503','504','UNKNOWN'):
+                      raise RuntimeError('SOURCE_READ')
+                  time.sleep(3)
 
 
           def _require(ok, reason):
@@ -1099,7 +1114,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'dd322cf1835150e571aff63139c0deb43a57980468688f837a8b812326b86073  chooser.py' | sha256sum -c --status
+          echo '36442cabf8827727d1d5e62feeba212f0985be9b2e9bfa422f1974aac25e8661  chooser.py' | sha256sum -c --status
       - name: Prepare backup.py
         shell: bash
         run: |
@@ -1221,6 +1236,7 @@ jobs:
                       if not trial_open(now) or slot!=('DAY',TRIAL):
                           print('G11_DAY_WINDOW_CLOSED');return
                       print('G11_DAY_CATCH_UP',TRIAL)
+                      trigger=52143502718
                   if not slot:
                       print('G11_NIGHT_ONLY');return
                   tier,day=slot
@@ -1237,6 +1253,8 @@ jobs:
                   if existing['state']=='done':
                       print('G11_SLOT_ALREADY_VERIFIED',stored,day);return
                   if existing['state'] in ('upload','verify'):
+                      if E.get('GITHUB_EVENT_NAME')=='push':
+                          need(existing.get('run')==trigger,'different_generation')
                       tier=stored
                       trigger=existing['run']
                       need(type(trigger) is int and trigger>0,'pending')
@@ -1246,6 +1264,10 @@ jobs:
                       need(existing['state']=='empty','resume')
                       print('G11_NO_VERIFIED_SOURCE',tier,day);return
                   info,key,start,end=proof
+                  if E.get('GITHUB_EVENT_NAME')=='push':
+                      need(info['run']==52143502718 and info['job']==161237699042 and
+                           info['commit']=='482074a0e297bd352550f874fe0392588c323a78','original')
+                      print('G11_DAY_SOURCE_SELECTED',info['run'])
                   if tier=='RESCUE' and existing['state']=='empty':
                       need(not trigger and info['tier'] in ('NIGHT','RESCUE'),'sweep')
                       tier=info['tier']
@@ -1281,7 +1303,7 @@ jobs:
                   print('G11_DRIVE_HOLD',type(err).__name__);sys.exit(1)
           G11PY
           cd "$RUNNER_TEMP"
-          echo '244ddec6d55b470f7f7031bf8ed656b6fc37fbf4d9fc7e57faad8c80e5284cbb  backup.py' | sha256sum -c --status
+          echo 'bf642b87967e7fa57b905bcfa7dcf7708c01168d11bf0badc82e8e7878bf4b6e  backup.py' | sha256sum -c --status
       - name: Test with a synthetic file only
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 15
@@ -1330,8 +1352,8 @@ jobs:
           6870abf480495fbac50417251e2ed32982014c5bceadf516c151fc4dc827ce78  sender.py
           7028271b7e56629f236dee3b6ef733ae50c0d9bcb122e2d1baeed05f37f44508  inventory.py
           8c6185ba6f632eb816230a71c685045398a192c56306851e34ba85d6f01d0c55  rescue.py
-          dd322cf1835150e571aff63139c0deb43a57980468688f837a8b812326b86073  chooser.py
-          244ddec6d55b470f7f7031bf8ed656b6fc37fbf4d9fc7e57faad8c80e5284cbb  backup.py
+          36442cabf8827727d1d5e62feeba212f0985be9b2e9bfa422f1974aac25e8661  chooser.py
+          bf642b87967e7fa57b905bcfa7dcf7708c01168d11bf0badc82e8e7878bf4b6e  backup.py
           G11SUM
           )
           /usr/bin/python3 -IBS "$RUNNER_TEMP/backup.py" send
