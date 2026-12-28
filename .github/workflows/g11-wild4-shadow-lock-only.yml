@@ -350,7 +350,7 @@ jobs:
         with:
           repository: tatsuuut/boat-brain-lab
           ref: 7faaacfec8a8643a588af7e23d062fc787ba24b8
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-private
           persist-credentials: false
       - name: Verify multiday promotion and candidate survival contracts
@@ -1145,7 +1145,7 @@ jobs:
           repository: tatsuuut/boat-brain-lab
           ref: fac6a974d81759bbd49094b937bffa5bea59940d
           path: .g11-venue-input
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
           sparse-checkout: |
@@ -1182,7 +1182,7 @@ jobs:
           repository: tatsuuut/boat-brain-lab
           ref: 9e9c889afbf89baccd1ebe9521555a41980aaf11
           path: .g11-alternate-input
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           persist-credentials: false
           fetch-depth: 1
           sparse-checkout: |
@@ -1722,7 +1722,7 @@ jobs:
         with:
           repository: tatsuuut/boat-brain-lab
           ref: 4cccd89537ea98fc41ddbe55ff204ac7c0f6c02e
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-settlement
           persist-credentials: false
       - name: Settle only immutable locks from verified final NIGHT
@@ -2023,7 +2023,7 @@ jobs:
         with:
           repository: tatsuuut/boat-brain-lab
           ref: 7260ad5833722c2b803612507ea4fc7cc98ad91d
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-public-projection
           persist-credentials: false
       - name: Project saved WILD4 locks and official settlements without source mutation
@@ -2161,7 +2161,7 @@ jobs:
         with:
           repository: tatsuuut/boat-brain-lab
           ref: 76106bbd82e4fdaf6889db063c66ae02aef47561
-          token: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+          token: ${{ secrets.G11_PRIVATE_READ_TOKEN }}
           path: .g11-player-context
           sparse-checkout: g11/canonical/condition_context_transport_v1.py
           sparse-checkout-cone-mode: false
