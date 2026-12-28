@@ -358,6 +358,21 @@ class AdmissionFenceTests(unittest.TestCase):
             proof.confirm('authorize',DAY,'','')
         self.assertFalse(self.output.exists())
 
+    def test_missing_research_or_invalid_receipt_keeps_full(self):
+        self.prior.side_effect = ValueError('FORMAL_READBACK_UNVERIFIED')
+        with self.assertRaisesRegex(ValueError,'FORMAL_READBACK_UNVERIFIED'):
+            proof.confirm('authorize',DAY,'','')
+        checkpoint.atomic_json(proof.OUT/'base-inventory.json', {'inventory':{'files':{self.receipt:{}}}})
+        with self.assertRaisesRegex(ValueError,'EARLIER_RESEARCH_REQUIRED'):
+            proof.confirm('authorize',DAY,'','')
+        self.assertFalse(self.output.exists())
+
+    def test_close_uses_actual_plan(self):
+        self.clock.now.return_value = datetime.fromisoformat(DAY+'T18:45:00+09:00')
+        with self.assertRaisesRegex(ValueError, 'NEAR_CLOSE'):
+            proof.confirm('authorize',DAY,'','')
+        self.assertFalse(self.output.exists())
+
     def test_exact_remote_readback_order(self):
         ids = ['compact-proof','admit','recovery-save','recovery-read','compact-verified']
         positions = [ACTION.index('      id: '+x+'\n') for x in ids]
