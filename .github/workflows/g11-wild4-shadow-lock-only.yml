@@ -54,7 +54,7 @@ jobs:
     steps:
       - name: Prepare pinned WILD4 dependency before state acquisition
         id: preparation
-        uses: tatsuuut/-g11-official-data-relay/.github/actions/g11-public-python@0e22054b8bd14f23410c197f67a571dad27ddbad
+        uses: tatsuuut/-g11-official-data-relay/.github/actions/g11-public-python@0e181f8d550b9d11cdff191fcb782cc7979830b7
         with:
           enabled: ${{ inputs.lineage_readback_date == '' }}
           prewarm-base-key: ${{ inputs.prewarm_base_key }}
