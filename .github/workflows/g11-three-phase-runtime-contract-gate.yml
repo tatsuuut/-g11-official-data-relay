@@ -894,11 +894,17 @@ jobs:
           from pathlib import Path
           caller=Path('.github/workflows/g11-morning-odds-footprint-4bet-shadow-v1.yml').read_text()
           worker=Path('.g11-context-guard/.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
-          assert 'g11-wild4-shadow-lock-only.yml@78cc79ffe76d003ecbe29d1ab9c462b932316004' in caller
+          assert 'g11-wild4-shadow-lock-only.yml@79a3b20fa2fa7a81ff82e2f98628a9b9a7a4056c' in caller
           assert '.github/actions/g11-public-python@4a538d01976361e469568a946fed15a6def034e8' in worker
           # The live workflow may add only the reviewed read-only dependency step.
           import hashlib
           current=Path('.github/workflows/g11-wild4-shadow-lock-only.yml').read_text()
+          # Six private checkouts use the existing read credential. Verify the
+          # entire pinned file before reproducing the prior byte-for-byte proof.
+          assert hashlib.sha256(current.encode()).hexdigest() == 'c90b413934476da893afb358733da45b37541aedce16b1ee2b52487c669a3adc'
+          read_line='          token: $'+'{{ secrets.G11_PRIVATE_READ_TOKEN }}\n'
+          assert current.count(read_line)==6
+          current=current.replace(read_line,read_line.replace('G11_PRIVATE_READ_TOKEN','G11_PRIVATE_REPO_TOKEN'))
           assert hashlib.sha256(worker.encode()).hexdigest() == 'b9755c0b5690d16f8d8a45f0ae5493084bcf8c19470bc92397e305152d05c045'
           # Verify the exact registry lookup, then compare against the
           # original worker with only the 30-day search window reversed.
