@@ -693,6 +693,14 @@ class SavedMorningTransportBoundary(unittest.TestCase):
               production_use=False,reproduction_estimate=45,**shared,morning=dict(bets=['3-2-1']),
               v53=dict(morning=dict(snapshot_sha256='f'*64,practical_bets=['1-3-2']))))
         feed['races']=[dict(copy.deepcopy(row),key=f'20261229-{i//12+1:02d}-{i%12+1:02d}') for i in range(216)]
+        for r in feed['races']:
+            r.update(p3_logic_id='CURRENT_GROWTH_P3',p3_status='PASS',p3_snapshot='MORNING',
+                     p3_morning_snapshot_sha256=r['p3_snapshot_sha256'],
+                     caution='CURRENT成長型P3 / WAVE V2 / 3連単信頼度:評価準備中 / 20.0%（未校正モデル指標）',
+                     trifecta_confidence=dict(schema='G11_P3_TRIFECTA_CONFIDENCE_V2',
+                         race_id=r['key'],morning_or_live='MORNING',status='CALIBRATION_NOT_READY',
+                         raw_set_probability=0.2,display_label='評価準備中',formal_grade=None,is_formal=False,
+                         display_kind='UNCALIBRATED_REFERENCE',raw_reference_label='20.0%（未校正モデル指標）'))
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'sample'
             path.write_bytes(hot.compact(feed))
@@ -716,17 +724,19 @@ class SavedMorningTransportBoundary(unittest.TestCase):
             src=feed['races'][i]
             for k in ('key','prediction','caution','practical_bets','p3_production_bets','p3_snapshot_sha256'):
                 self.assertEqual(r[k],src[k])
-            for k in ('morning','v53','production_use','immutable_prediction_snapshots'):
-                self.assertEqual(r['abeken_shadow'][k],src['abeken_shadow'][k])
+            self.assertEqual(r['abeken_shadow'],src['abeken_shadow'])
+            for k,v in src['trifecta_confidence'].items():
+                if k not in ('display_label','raw_reference_label','display_kind'):
+                    self.assertEqual(r['trifecta_confidence'][k],v)
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'small'
             path.write_bytes(hot.compact(view))
             hot.project_morning_base(path)
             self.assertLessEqual(path.stat().st_size,hot.BASE_BUDGET)
-            self.assertGreater(path.stat().st_size,1_990_000)
+            self.assertGreater(path.stat().st_size,1_980_000)
 
     def test_small_unchanged_and_overflow_stops(self):
-        small=self.fixture(700000)
+        small=self.fixture(1200000)
         self.assertIs(self.saved.bounded_saved_view(small,321),small)
         middle=self.fixture(2050000)
         kept=self.saved.bounded_saved_view(middle,321)
@@ -735,13 +745,34 @@ class SavedMorningTransportBoundary(unittest.TestCase):
             self.saved.bounded_saved_view(self.fixture(2400000),321)
 
     def test_optional_null_triplet_only(self):
-        feed=self.fixture(2310000)
+        feed=self.fixture(2301512)
         feed['races'][0].update(special_case_id='explicit',special_strength='STANDARD',strong_mark=False)
         view=self.saved.bounded_saved_view(feed,321)
         self.assertIs(view['races'][0]['strong_mark'],False)
         self.assertNotIn('strong_mark',view['races'][1])
 
-    def test_rejects_bad_provenance_actual_money_flag_drift_and_later_state(self):
+    def test_guarded_caption_omission(self):
+        feed=self.fixture(2301512)
+        rows=feed['races']
+        rows[0]['caution']='No duplicate'
+        rows[1]['trifecta_confidence']['race_id']=rows[0]['key']
+        rows[2]['p3_snapshot']='LIVE'
+        rows[3]['p3_morning_snapshot_sha256']='1'*64
+        rows[4].update(special_strength='STANDARD',strong_mark=False)
+        rows[5]['trifecta_confidence']['raw_reference_label']='unexpected'
+        rows[6]['trifecta_confidence']['schema']='OTHER'
+        rows[7].pop('special_strength')
+        rows[8]['trifecta_confidence']['raw_reference_label']='20.0%'
+        view=self.saved.bounded_saved_view(feed,321)
+        for i in range(9):
+            self.assertEqual(rows[i]['trifecta_confidence'],view['races'][i]['trifecta_confidence'])
+        self.assertNotIn('display_label',view['races'][9]['trifecta_confidence'])
+        for r in rows:
+            r['caution']='!' * len(r['caution'].encode())
+        with self.assertRaisesRegex(RuntimeError,'STILL_OVERSIZE'):
+            self.saved.bounded_saved_view(feed,321)
+
+    def test_rejects_bad_provenance_actual_money_and_later_state(self):
         import copy
         base=self.fixture(2301512)
         for edit in (

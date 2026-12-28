@@ -106,16 +106,11 @@ def bounded_saved_view(feed, run_id):
     if fits(view):
         print('G11_SAVED_MORNING_PENDING_COMPARISON_DEFERRED=216')
         return view
-    # Worker 565 permits these six row-level defaults to be absent. Require
-    # their exact values at both levels. Keep both snapshots and every field
-    # in the Site morning signature, including all prediction prose.
+    # Keep all model flags and verify their scope against the shared model.
     common = view['abeken']
     flags = dict(reproduction_estimate=45, score_only=True, result_feedback_to_model=False,
                  p3_input_used=False, true_ai_input_used=False, market_odds_input_used=False)
-    removed = 0
     for row in view['races']:
-        if row.get('predeadline_exclusion_reason') is None:
-            row.pop('predeadline_exclusion_reason', None)
         shadow = row.get('abeken_shadow')
         if shadow is None:
             continue
@@ -126,22 +121,59 @@ def bounded_saved_view(feed, run_id):
             global_key = 'current_reproduction_estimate' if key == 'reproduction_estimate' else key
             require(hot.compact(common[global_key]) == hot.compact(shadow[key]) == hot.compact(expected),
                     'SAVED_FLAGS_DIFFER')
-            del shadow[key]
+    # Optional nulls only. In particular a real false strong_mark is data.
+    trio = ('special_case_id', 'special_strength', 'strong_mark')
+    ordinary = []
+    for row in view['races']:
+        if row.get('predeadline_exclusion_reason') is None:
+            row.pop('predeadline_exclusion_reason', None)
+        if all(k in row and row[k] is None for k in trio):
+            for k in trio:
+                del row[k]
+            ordinary.append(row)
+    print('G11_SAVED_MORNING_PENDING_COMPARISON_DEFERRED=216 EMPTY_SPECIAL_ROWS=' + str(len(ordinary)))
+    if fits(view):
+        return view
+    # The frozen source renders the same labels in the signed caution.
+    # Never change that text, scores, raw probability, evidence, model
+    # metadata, or any special race. The first normal delta restores labels.
+    import re
+    kinds = []
+    removed = 0
+    for row in ordinary:
+        c = row.get('trifecta_confidence')
+        if not (isinstance(c, dict) and c.get('schema') == 'G11_P3_TRIFECTA_CONFIDENCE_V2'
+                and c.get('race_id') == row['key'] and c.get('morning_or_live') == 'MORNING'
+                and row.get('p3_logic_id') == 'CURRENT_GROWTH_P3' and row.get('p3_status') == 'PASS'
+                and row.get('p3_snapshot') == 'MORNING'
+                and re.fullmatch('[0-9a-f]{64}', str(row.get('p3_snapshot_sha256')))
+                and row['p3_snapshot_sha256'] == row.get('p3_morning_snapshot_sha256')
+                and isinstance(row.get('caution'), str)):
+            continue
+        label, raw = c.get('display_label'), c.get('raw_reference_label')
+        if not isinstance(label, str) or not label or 'raw_reference_label' not in c:
+            continue
+        if raw is not None and (not isinstance(raw, str) or not raw):
+            continue
+        text = 'CURRENT成長型P3 / WAVE V2 / 3連単信頼度:' + label + (' / ' + raw if raw else '')
+        if not (row['caution'] == text or row['caution'].startswith(text + ' / ')):
+            continue
+        del c['display_label'], c['raw_reference_label']
         removed += 1
-    verified(view, SAVED_DAY, run_id)
+        if ('formal_grade' in c and c['formal_grade'] is None and c.get('is_formal') is False
+                and c.get('special_case_id') is None
+                and ((c.get('status') == 'CALIBRATION_NOT_READY' and raw
+                      and c.get('display_kind') == 'UNCALIBRATED_REFERENCE')
+                     or (c.get('status') == 'ABSTAIN' and raw is None
+                         and c.get('display_kind') == 'UNAVAILABLE'))):
+            kinds.append(c)
+    print('G11_SAVED_MORNING_REPEATED_LABELS=' + str(removed))
     if not fits(view):
-        # Optional by contract. The receiver's signature normalizes these
-        # absent values to null. Never omit a real special case or false flag.
-        trio = ('special_case_id', 'special_strength', 'strong_mark')
-        ordinary = 0
-        for row in view['races']:
-            if all(k in row and row[k] is None for k in trio):
-                for k in trio:
-                    del row[k]
-                ordinary += 1
-        require(ordinary and fits(view), 'SAVED_MORNING_STILL_OVERSIZE')
-        print('G11_SAVED_MORNING_EMPTY_SPECIAL_ROWS=' + str(ordinary))
-    print('G11_SAVED_MORNING_PENDING_COMPARISON_DEFERRED=216 SHARED_FLAGS_ROWS=' + str(removed))
+        for c in kinds:
+            del c['display_kind']
+        print('G11_SAVED_MORNING_DERIVABLE_DISPLAY_KIND=' + str(len(kinds)))
+        require(kinds and fits(view), 'SAVED_MORNING_STILL_OVERSIZE')
+    verified(view, SAVED_DAY, run_id)
     return view
 
 
