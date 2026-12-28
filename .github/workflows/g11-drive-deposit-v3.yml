@@ -1262,6 +1262,14 @@ jobs:
           REUSE_PINS = {REUSE_RUNNER: '5ce27ef73b08461fe5a508990043df009d5a48e4', REUSE_HELPER: '45baa8641d177c9bcac7c761a4a9da9ca86a04f4'}
 
 
+          COMPACT_PINS = {**REUSE_PINS,
+              '.github/workflows/g11-free-runner.yml': '4d43c4863578a7ce94ac9c6d78a09ca12716f97b',
+              '.github/actions/g11-publication-checkpoint/action.yml': '343d6c77a37e933c35cdfc0c37deea592068f52c',
+              'scripts/compact_publication_checkpoint_v1.py': 'b9ca8293483065c60b3010d88dcfbed7b0ca2fa1',
+              'scripts/compact_runtime_recovery_v1.py': '53487debb52cb3d739161f063ab7efc5d8ea240f',
+              'scripts/critical_saved_publication_v1.py': '32b8930a56712aeb14e656b204228684bdd6f68d',
+          }
+
           class _Unreviewed(RuntimeError):
               """Only a complete, well-formed but unregistered source version."""
 
@@ -1270,6 +1278,11 @@ jobs:
               _require(pin(commit,40),'BAD_COMMIT')
               obj=json.loads(query(BASE+'git/trees/'+commit+'?recursive=1'))
               _require(obj['truncated'] is False, 'INCOMPLETE_TREE')
+              if (pins.get(REUSE_RUNNER)==BLOBS[REUSE_RUNNER] and
+                      'scripts/critical_saved_publication_v1.py' not in pins and
+                      any(i['path']==REUSE_RUNNER and i.get('sha')==COMPACT_PINS[REUSE_RUNNER]
+                          for i in obj['tree'])):
+                  pins={**pins,**COMPACT_PINS}
               found={}
               for item in obj['tree']:
                   name=item['path']
@@ -1456,7 +1469,7 @@ jobs:
               return selected
           G11PY
           cd "$RUNNER_TEMP"
-          echo 'dde877f24c3a4ff846663794b108c77f67b24a2b2238acf6f5b8313be3428231  chooser.py' | sha256sum -c --status
+          echo '0177df8e578e856fa8de4dd183d8b3c787da13add0c322bc6a7e19d000674d15  chooser.py' | sha256sum -c --status
       - name: Prepare short_day.py
         shell: bash
         run: |
@@ -1893,7 +1906,7 @@ jobs:
           2319a9d69cc30087a866cb94fa7c6f07224948b9802796835de6356910254504  sender.py
           903363dc12fcc1e4d94f62eb50828858dc686249bb90ef6d25b4bdeffbc09c47  inventory.py
           9464c6f7dfc86abeebdc0a2b8d281958b86394c9d165d6743adb8eb6faf7c559  rescue.py
-          dde877f24c3a4ff846663794b108c77f67b24a2b2238acf6f5b8313be3428231  chooser.py
+          0177df8e578e856fa8de4dd183d8b3c787da13add0c322bc6a7e19d000674d15  chooser.py
           990692c4d9361e3f4e2a05ebc5cc1beda366d17d17d886d0c0df1950955ae863  short_day.py
           73cf1c87c268437f706ee89d557c7524b4c0275cd789945ee7e1cd3705b0fa3e  backup.py
           G11SUM

@@ -9,6 +9,12 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    "scripts/compact_publication_checkpoint_v1.py",
+    "scripts/test_compact_publication_checkpoint_v1.py",
+    "scripts/compact_runtime_recovery_v1.py",
+    "scripts/test_compact_runtime_recovery_v1.py",
+    "scripts/test_compact_cancel_recovery_v1.py",
+    "docs/predeadline-compact-publication-20261127.md",
     ".github/workflows/g11-morning-rescue.yml",
     "scripts/test_morning_guard_v1.py",
     ".github/workflows/g11-morning-wake.yml",
