@@ -1,0 +1,66 @@
+name: G11 shared P3 full readback 02
+on:
+  push:
+    branches: [codex/g11-shared-check-20261228-02]
+    paths: [.github/workflows/g11-shared-check.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: >-
+      github.repository_id == '1367703708' && github.actor_id == '320783670' &&
+      github.repository == 'tatsuuut/-g11-official-data-relay' &&
+      github.ref == 'refs/heads/codex/g11-shared-check-20261228-02' && github.run_attempt == 1 &&
+      github.event.head_commit.message == 'Verify retained P3 archive for 52248152562 (02)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    cache-mode: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/trial_shared_state.py
+            /scripts/p3_shared_state_v1.py
+            /scripts/encrypt_runtime_state_v1.py
+            /scripts/extract_runtime_state_v1.py
+      - name: Prepare disposable area
+        run: |
+          set -euo pipefail
+          test -z "${RUNNER_DEBUG:-}"
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/trial"
+          test -d scripts
+      - name: Prepare the existing optional gzip accelerator
+        run: python3 -B -S scripts/encrypt_runtime_state_v1.py --prepare-gzip
+      - name: Read exact final checkpoint
+        id: rfinal
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: 'g11-state-v4-published-2026-12-28-52248152562-1-checkpoint'
+          path: .relay-cache/state.tgz.gpg
+          fail-on-cache-miss: true
+      - name: Check final in isolation
+        env:
+          MATERIAL: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
+          HIT: ${{steps.rfinal.outputs.cache-hit}}
+          MATCH: ${{steps.rfinal.outputs.cache-matched-key}}
+        run: |
+          set -euo pipefail
+          test -z "${RUNNER_DEBUG:-}"
+          umask 077
+          test "$HIT" = true && test "$MATCH" = 'g11-state-v4-published-2026-12-28-52248152562-1-checkpoint' || exit 1
+          file='.relay-cache/state.tgz.gpg'
+          test -f "$file" && test ! -L "$file" || exit 1
+          size="$(stat -c %s "$file")"
+          # Outer Actions transport has extra framing. Verify exact source via authenticated metadata.
+          (( size >= 4595071242 && size <= 4782625170 )) || exit 1
+          lab="$RUNNER_TEMP/trial"
+          test ! -e "$lab/input.tgz"
+          exec 3<<<"$MATERIAL"
+          unset MATERIAL
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --decrypt --output "$lab/input.tgz" "$file" 2>/dev/null
+          exec 3<&-
+          rm -f -- "$file"
+          python3 -B -S scripts/trial_shared_state.py "$lab" "$size" 52248152562 "$MATCH"

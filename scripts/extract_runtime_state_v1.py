@@ -82,6 +82,9 @@ def extract_complete_state(archive: Path, destination: Path, *, decompressor='au
             raise ValueError('G11_RELAY_EMPTY_STATE_ARCHIVE')
         # A failed validation never exposes a partial state. rmdir also rejects
         # a destination that became nonempty while extraction was in progress.
+        if os.path.lexists(staging/'.g11-p3-shared-v1.json'):
+            from p3_shared_state_v1 import rehydrate
+            rehydrate(staging)
         if destination.exists():
             destination.rmdir()
         os.replace(staging, destination)
