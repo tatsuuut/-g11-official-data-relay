@@ -142,8 +142,19 @@ jobs:
         env:
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
         run: test -n "${G11_PRIVATE_REPO_TOKEN}"
+      - name: Locate the additional LIVE receipt for this full checkpoint
+        if: steps.due.outputs.phase!='dry-run'&&endsWith(steps.restore-state.outputs.cache-matched-key,'-1-checkpoint')
+        id: receipt-read
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          key: g11-site-receipt-v1-${{steps.restore-state.outputs.cache-matched-key}}
+          path: .relay-output/site-receipt.gpg
       - name: Decrypt and validate restored state
         env:
+          GH_TOKEN: ${{github.token}}
+          G11_RECEIPT_READER: ${{steps.due.outputs.phase!='dry-run'&&'1'||''}}
+          G11_RECEIPT_HIT: ${{steps.receipt-read.outputs.cache-hit}}
+          G11_RECEIPT_MATCHED: ${{steps.receipt-read.outputs.cache-matched-key}}
           G11_PRIVATE_REPO_TOKEN: ${{secrets.G11_PRIVATE_REPO_TOKEN}}
         run: |
           set -euo pipefail
@@ -170,6 +181,8 @@ jobs:
           state_root = pathlib.Path(".relay-state")
           extract_complete_state(archive, state_root, inventory_path='.relay-output/base-inventory.json')
           import os
+          from live_receipt_v1 import workflow_restore
+          workflow_restore(os.environ['RESTORED_KEY'])
           metadata_path = state_root / "relay-state.json"
           if not metadata_path.is_file():
               raise SystemExit("RESCUE_METADATA_ABSENT")

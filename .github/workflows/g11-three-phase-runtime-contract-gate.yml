@@ -10,7 +10,7 @@ on:
       - "scripts/**"
   push:
     branches:
-      - main
+      - codex/g11-receipt-contract-20261228-01
     paths:
       - ".github/workflows/**"
       - ".github/actions/**"
@@ -684,6 +684,8 @@ jobs:
           test_compact_publication_checkpoint_v1
           test_compact_runtime_recovery_v1
           test_compact_cancel_recovery_v1
+          test_live_receipt_v1
+          test_live_receipt_recovery_v1
           test_p3_shared_state_v1
 
       - name: Verify November 8 short LIVE cycle and saved-only retries
