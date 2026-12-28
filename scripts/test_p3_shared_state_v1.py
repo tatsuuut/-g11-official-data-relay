@@ -366,5 +366,48 @@ class SharedNumericTests(unittest.TestCase):
         self.assertFalse(inventory.exists())
 
 
+
+class SharedWriterScopeTests(unittest.TestCase):
+    def test_predeadline_only(self):
+        workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/g11-free-runner.yml').read_text()
+        key='G11_SHARE_P3_DAY: '
+        self.assertEqual(2,workflow.count(key))
+        condition=("steps.due.outputs.phase=='predeadline'&&"
+                   "steps.authority.outputs.frozen=='true'&&steps.critical-publish.outcome=='success'"
+                   "&&steps.due.outputs.operational_date||''")
+        for name in ('encrypt-state','delivery-state'):
+            step=workflow.split('        id: '+name+'\n',1)[1].split('      - name:',1)[0]
+            self.assertIn(key+'$'+'{{'+condition+'}}',step)
+        self.assertIn('mv .relay-cache/state-delivery.tgz.gpg .relay-cache/state.tgz.gpg',workflow)
+
+    def test_production_writer_and_plain_fallback_with_ephemeral_key(self):
+        if os.environ.get('G11_REQUIRE_ENCRYPTION_TESTS')!='1':
+            self.skipTest('requires local GPG agent sockets in runner CI')
+        import secrets
+        import encrypt_runtime_state_v1 as codec
+        with tempfile.TemporaryDirectory() as work:
+            base=Path(work)
+            src=base/'state'
+            fixture(src,DAY)
+            fixture(src,OLD)
+            bind(src)
+            before=codec.snapshot_state(src)
+            for label,day,expect in [('plain','',False),('shared',DAY,True),('untrusted',NEXT,False)]:
+                secret=secrets.token_hex(32).encode()+b'\n'
+                cipher=base/(label+'.gpg')
+                tgz=base/(label+'.tgz')
+                with codec.secret_pipe(secret) as fd:
+                    codec.encrypt(src,cipher,passphrase_fd=fd,shared_day=day)
+                with codec.secret_pipe(secret) as fd:
+                    subprocess.run(['gpg','--batch','--yes','--pinentry-mode','loopback',
+                        '--passphrase-fd',str(fd),'--decrypt','--output',str(tgz),str(cipher)],
+                        pass_fds=(fd,),capture_output=True,check=True)
+                with tarfile.open(tgz,'r:gz') as archive:
+                    self.assertEqual(shared.INDEX in archive.getnames(),expect)
+                dest=base/label
+                extract_complete_state(tgz,dest)
+                self.assertEqual(before,codec.snapshot_state(dest))
+                self.assertEqual(before,codec.snapshot_state(src))
+
 if __name__ == '__main__':
     unittest.main()
