@@ -457,7 +457,13 @@ def authenticated_encryption_options(mode='auto'):
     return []
 
 
-def encrypt(state, output, *, passphrase_fd=3, workers=None, codec='auto', mode='auto'):
+def encrypt(state, output, *, passphrase_fd=3, workers=None, codec='auto', mode='auto', shared_day=''):
+    with tempfile.TemporaryDirectory(prefix='g11-archive-') as work:
+        _encrypt(state,output,passphrase_fd=passphrase_fd,workers=workers,codec=codec,
+                 mode=mode,work=Path(work),shared_day=shared_day)
+
+
+def _encrypt(state,output,*,passphrase_fd,workers,codec,mode,work,shared_day):
     state, output = Path(state).resolve(), Path(output).absolute()
     if not state.is_dir() or output.is_relative_to(state):
         raise ValueError('CHECKPOINT_ARCHIVE_PATH')
@@ -471,7 +477,16 @@ def encrypt(state, output, *, passphrase_fd=3, workers=None, codec='auto', mode=
     encryption_options = authenticated_encryption_options(mode)
     compressor = compression_command(workers, codec=codec, accelerated=bool(encryption_options))
     started = time.monotonic()
-    tar = subprocess.Popen(['tar', '-I', compressor, '-cf', '-', '-C', str(state), '.'],
+    before,after,check=[],[],None
+    if shared_day:
+        from p3_shared_state_v1 import INDEX, plan
+        if os.path.lexists(state / INDEX):
+            raise ValueError('RESERVED_P3_MEMBER')
+        try:
+            before,after,check=plan(state,shared_day,work)
+        except (OSError,ValueError,TypeError,KeyError,OverflowError):
+            print('G11_SHARED_P3_INELIGIBLE=STANDARD',flush=True)
+    tar = subprocess.Popen(['tar', '-I', compressor, '-cf', '-', *before, '-C', str(state), '.', *after],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         encrypted = subprocess.run([
@@ -486,6 +501,8 @@ def encrypt(state, output, *, passphrase_fd=3, workers=None, codec='auto', mode=
         archive_code = tar.wait()
         if encrypted.returncode or archive_code or not temporary.is_file() or not temporary.stat().st_size:
             raise RuntimeError('CHECKPOINT_ENCRYPTION_FAILED')
+        if check is not None:
+            check()
         os.chmod(temporary, 0o600)
         with temporary.open('rb') as saved:
             os.fsync(saved.fileno())
@@ -529,7 +546,7 @@ def main():
             with secret_pipe(secret) as fd:
                 encrypt(args.state_root, args.output, passphrase_fd=fd)
     else:
-        encrypt(args.state_root, args.output)
+        encrypt(args.state_root, args.output, shared_day=os.environ.get('G11_SHARE_P3_DAY',''))
 
 
 if __name__ == '__main__':
