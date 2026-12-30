@@ -9,6 +9,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_FILES = {
+    ".github/workflows/g11-integrity-20261230.yml",
     "scripts/compact_publication_checkpoint_v1.py",
     "scripts/test_compact_publication_checkpoint_v1.py",
     "scripts/live_receipt_v1.py",
