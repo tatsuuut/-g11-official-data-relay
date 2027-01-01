@@ -1,0 +1,122 @@
+name: K130 single model transfer
+on:
+  push:
+    branches: ['kodoku/transfer-130-20270101']
+    paths: ['.github/workflows/kodoku-transfer-130.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  transfer:
+    if: >-
+      github.repository_id == '1367703708' &&
+      github.actor_id == '320783670' &&
+      github.ref == 'refs/heads/kodoku/transfer-130-20270101' &&
+      github.event.before == '9ed167cadb7cd9278b1424d1bc978611cd926dae' &&
+      github.run_attempt == '1' && github.run_number == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch exact archived edition
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(date -u +%Y%m%d%H%M)" -lt '202701010400'
+          cd "$RUNNER_TEMP"
+          gh api repos/tatsuuut/-g11-official-data-relay/actions/artifacts/18317672797/zip > source.zip
+          echo 'b6df56639f62f475470051e48ed7d1269ecc69ec3e8957e977cbb80a9d264734  source.zip' | sha256sum -c -
+          unzip -p source.zip future-locks.tgz.gpg > input.gpg
+          cat >recipient.crt <<'PUBLIC_CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEKjCCApKgAwIBAgIUVKlyNAtMo0glHV+KyfyZTypWbh4wDQYJKoZIhvcNAQEL
+          BQAwHjEcMBoGA1UEAwwTSzEzMC1Pd25lci1UcmFuc2ZlcjAeFw0yNzAxMDEwMjEx
+          NTRaFw0yNzAxMDMwMjExNTRaMB4xHDAaBgNVBAMME0sxMzAtT3duZXItVHJhbnNm
+          ZXIwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCi9Q0c7W9OGf0P7bqa
+          AMbrfikT/VeYIHR8RkTqNL2M6/pZl2NJ9emx2W0ji6zPgw8II8YLHBgoaWq8EQhC
+          fZrwvE8IGhyZ/vBguxo/D0sGZHjv/eljoslir5vFcrwFYsZOIKRnd+FtQWeEC+61
+          uj+5taOLJO+6ow4zS68JxZwTv7tamHSlOczmP5veiB5/uzj7e5rinZMLdHAvQeHb
+          46ESmgkIVc9BZZPEKYXoMPh9BsEySHGaLA5278Th78vHmRZv4Oa6nPvJdUMhQ2/2
+          WTX7z6T/1cvteDdJ+XfHL6vgwpy+XHgPZkK/dDLcMucu+Lc4vik0DphqbAGKIDfB
+          g1XZ570JIGG96T9kxPla3UJZOJghx9pKY3YwodlLaoMfPZXd4/enrbFLbz6i7nbi
+          P3wW+QeGGRLI4XR1OTlTa4UNhqyhrqd3oyb/0aBm1JTcUu849qXDmyRJZlIfZT0T
+          hymYNJzTTcJ+WpLp33ojr/N+vUyyUYDOonm6JSQRx2gq4/MCAwEAAaNgMF4wHQYD
+          VR0OBBYEFH1RXN/W2kR7XZaskRESbdHB1GfmMB8GA1UdIwQYMBaAFH1RXN/W2kR7
+          XZaskRESbdHB1GfmMA8GA1UdEwEB/wQFMAMBAf8wCwYDVR0PBAQDAgUgMA0GCSqG
+          SIb3DQEBCwUAA4IBgQB+KHrI9KYFwQhSls1WiTGpK097wBQss2iDOoSTpqOKWPu/
+          ObbrIiq7Ap5dNmL8fp5IUE91cyicctDeOHkgyHkOTXICSDSjlH557FdzSob8i0dz
+          pQciZ8YQaAvDfTkCTarmoFXUAf34erDsrPNoxuQv9/oGiCrWEmwMhFrGbhZz9uy4
+          T3y4dTT6dGUkdmo0/5D0Ns5NUw/stx1ZZc6YwCs6Yh7HCdP1ZafhgBhYfRMWXnr+
+          bp/gfVzgghJ8xjOXpaMGXAyMqqNAUr9NjmTVovy7JOM6oZu4O8G4rUhxS/VD4bS/
+          2Nj+jiS5X/1pWcF9srbiEPR/f5VY1P2D2fHGO6uSvRyXrO3wIUSUAmjOo+Nb3+j7
+          3v1CH7Spd/muSa1RIUNEOV6Wmxg7Nd8PSKk1aGtk+kESsRs8wDVuj/FF/1bLIkGx
+          ZjxKIG0+S7Dji4RVn3j4PSMajIrc0lTbQh44vjQpX7SK+EFusLW47ipLQYTmE5v5
+          NucQYhCythWGLTJjtqg=
+          -----END CERTIFICATE-----
+          PUBLIC_CERT
+          cat >select.py <<'SELECT_FOUR'
+          from pathlib import Path
+          import hashlib, io, json, tarfile, sys
+          def require(ok):
+              if not ok: raise ValueError('selection')
+          candidate='06032b26d9aabc8a9c4eda6b91ea6ed6269944b001153f523f51649b36f5a1be'
+          expected='da88e71f7a5fcc8254031c8b5ad574a1bb551812217dedae8f9c21dd06a25f98'
+          root='g11-wild4-future-locks/'
+          prefix=root+'model-registry/models/'+candidate+'/'
+          names=('model.cbm','registry-entry.json','wild-bet-shadow-candidate-binding.json','calibration.json')
+          wanted={prefix+x:x for x in names}
+          wanted[root+'day-model-binding.json']='day'
+          wanted[root+'model-registry/lifecycle.json']='state'
+          data={}
+          with tarfile.open(fileobj=sys.stdin.buffer,mode='r|gz') as src:
+              for member in src:
+                  if member.name not in wanted:continue
+                  k=wanted[member.name]
+                  require(k not in data and member.isreg() and not member.sparse and 0<member.size<=134217728)
+                  with src.extractfile(member) as stream:data[k]=stream.read()
+                  require(len(data[k])==member.size)
+          while sys.stdin.buffer.read(65536):pass
+          require(len(data)==6)
+          pin,life=json.loads(data['day']),json.loads(data['state'])
+          require(pin['date']=='2026-12-31' and pin['model']==life['active'])
+          require(pin['model']['identity']==candidate and pin['model']['model_sha256']==expected)
+          require(hashlib.sha256(data['model.cbm']).hexdigest()==expected)
+          for key in names[1:]:require(isinstance(json.loads(data[key]),dict))
+          with tarfile.open(fileobj=sys.stdout.buffer,mode='w|gz') as dst:
+              for key in names:
+                  obj=tarfile.TarInfo('wild4-trained-candidate-evidence/'+key)
+                  obj.size=len(data[key])
+                  obj.mode=0o600
+                  dst.addfile(obj,io.BytesIO(data[key]))
+          SELECT_FOUR
+      - name: Restore privately and seal only four model files
+        shell: bash
+        env:
+          STATE_PASSPHRASE: ${{ secrets.G11_PRIVATE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          test -n "$STATE_PASSPHRASE"
+          exec 3<<<"$STATE_PASSPHRASE"
+          unset STATE_PASSPHRASE
+          export GNUPGHOME="$RUNNER_TEMP/transfer-gnupg"
+          mkdir -m700 "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || true' EXIT
+          gpg --batch --no-symkey-cache --pinentry-mode loopback --passphrase-fd 3 --decrypt input.gpg 2>/dev/null |
+            python3 -IBS select.py 3<&- 2>/dev/null |
+            openssl cms -encrypt -binary -aes-256-gcm -outform DER -out selected.tmp -recip recipient.crt -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 3<&-
+          exec 3<&-
+          test -s selected.tmp
+          mv selected.tmp k130.cms
+          sha256sum k130.cms
+      - name: Retain sealed transfer only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: k130-sealed
+          path: ${{ runner.temp }}/k130.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
